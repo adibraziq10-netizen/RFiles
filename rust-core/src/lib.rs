@@ -14,7 +14,7 @@ struct Row<'a> {
 }
 
 fn clean_field(value: &str) -> String {
-    value.replace('\\t', " ").replace('\\r', " ").replace('\\n', " ")
+    value.replace('\t', " ").replace('\r', " ").replace('\n', " ")
 }
 
 fn file_row(path: &Path, metadata: &fs::Metadata) -> String {
@@ -25,7 +25,7 @@ fn file_row(path: &Path, metadata: &fs::Metadata) -> String {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
         .unwrap_or(0);
-    format!("{}\\t{}\\t{}\\t{}\\t{}", kind, clean_field(&name), size, modified, clean_field(&path.to_string_lossy()))
+    format!("{}\t{}\t{}\t{}\t{}", kind, clean_field(&name), size, modified, clean_field(&path.to_string_lossy()))
 }
 
 fn list_directory(path: &str) -> String {
@@ -41,7 +41,7 @@ fn list_directory(path: &str) -> String {
         })
         .collect();
     rows.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    rows.into_iter().map(|(_, _, row)| row).collect::<Vec<_>>().join("\\n")
+    rows.into_iter().map(|(_, _, row)| row).collect::<Vec<_>>().join("\n")
 }
 
 fn scan_tree(path: &str, max_entries: usize) -> String {
@@ -65,13 +65,13 @@ fn scan_tree(path: &str, max_entries: usize) -> String {
             rows.push(file_row(&path, &metadata));
         }
     }
-    rows.join("\\n")
+    rows.join("\n")
 }
 
 fn filter_and_sort(input: &str, needle: &str) -> String {
     let needle = needle.trim().to_lowercase();
     let mut rows: Vec<Row<'_>> = input.lines().filter_map(|raw| {
-        let mut fields = raw.splitn(4, '\\t');
+        let mut fields = raw.splitn(4, '\t');
         let kind = fields.next()?;
         let name = fields.next()?;
         let folded = name.to_lowercase();
@@ -86,7 +86,7 @@ fn filter_and_sort(input: &str, needle: &str) -> String {
         .then_with(|| b.kind.cmp(a.kind))
         .then_with(|| a.folded.cmp(&b.folded))
         .then_with(|| a.name.cmp(b.name)));
-    rows.into_iter().map(|row| row.raw).collect::<Vec<_>>().join("\\n")
+    rows.into_iter().map(|row| row.raw).collect::<Vec<_>>().join("\n")
 }
 
 fn read_string(env: &mut JNIEnv, value: &JString) -> Option<String> {
@@ -138,28 +138,28 @@ mod tests {
 
     #[test]
     fn filters_case_insensitively_and_ranks_exact_match_first() {
-        let input = "0\\tDocuments\\t0\\t0\\n1\\tdocument.txt\\t1\\t12\\n1\\tmy_document.txt\\t2\\t12\\n1\\tDOCUMENT\\t3\\t12";
+        let input = "0\tDocuments\t0\t0\n1\tdocument.txt\t1\t12\n1\tmy_document.txt\t2\t12\n1\tDOCUMENT\t3\t12";
         let output = filter_and_sort(input, "DOCUMENT");
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0], "1\\tDOCUMENT\\t3\\t12");
+        assert_eq!(lines[0], "1\tDOCUMENT\t3\t12");
     }
 
     #[test]
     fn empty_query_keeps_all_rows_and_sorts_directories_first() {
-        let input = "1\\tz.txt\\t0\\t1\\n0\\tFolder\\t1\\t0\\n1\\ta.txt\\t2\\t1";
+        let input = "1\tz.txt\t0\t1\n0\tFolder\t1\t0\n1\ta.txt\t2\t1";
         let output = filter_and_sort(input, "");
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0], "0\\tFolder\\t1\\t0");
-        assert_eq!(lines[1], "1\\ta.txt\\t2\\t1");
+        assert_eq!(lines[0], "0\tFolder\t1\t0");
+        assert_eq!(lines[1], "1\ta.txt\t2\t1");
     }
 
     #[test]
-    fn no_match_returns_empty_output() { assert!(filter_and_sort("1\\tphoto.jpg\\t0\\t1", "video").is_empty()); }
+    fn no_match_returns_empty_output() { assert!(filter_and_sort("1\tphoto.jpg\t0\t1", "video").is_empty()); }
 
     #[test]
-    fn malformed_rows_are_ignored() { assert!(filter_and_sort("malformed\\n\\t\\n", "x").is_empty()); }
+    fn malformed_rows_are_ignored() { assert!(filter_and_sort("malformed\n\t\n", "x").is_empty()); }
 
     #[test]
     fn lists_files_and_scans_nested_directories() {
