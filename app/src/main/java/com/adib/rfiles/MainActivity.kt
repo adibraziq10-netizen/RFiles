@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.provider.DocumentsContract
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,7 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class FileEntry(val name: String, val uri: Uri, val isDirectory: Boolean, val size: Long)
+data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) { val key: String get() = file?.absolutePath ?: uri.toString() }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,6 +64,8 @@ class MainActivity : ComponentActivity() {
     private fun RFilesApp() {
         var treeUri by remember { mutableStateOf<Uri?>(null) }
         var currentUri by remember { mutableStateOf<Uri?>(null) }
+        var currentFile by remember { mutableStateOf<File?>(null) }
+        var filePathStack by remember { mutableStateOf(listOf<File>()) }
         var pathStack by remember { mutableStateOf(listOf<Uri>()) }
         var entries by remember { mutableStateOf(listOf<FileEntry>()) }
         var visibleEntries by remember { mutableStateOf(listOf<FileEntry>()) }
@@ -82,6 +85,7 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.StartActivityForResult()
         ) {
             allFilesGranted = hasAllFilesAccess()
+            if (allFilesGranted) { val root = Environment.getExternalStorageDirectory(); currentFile = root; filePathStack = listOf(root); currentUri = null; treeUri = null }
         }
         val notificationPermission = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
@@ -118,7 +122,26 @@ class MainActivity : ComponentActivity() {
                 )
                 treeUri = uri
                 currentUri = uri
+                currentFile = null
+                filePathStack = emptyList()
                 pathStack = listOf(uri)
+            }
+        }
+
+        fun loadFileFolder(folder: File) {
+            loading = true
+            error = null
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        folder.listFiles()?.map { child ->
+                            FileEntry(child.name, file = child, isDirectory = child.isDirectory, size = if (child.isFile) child.length() else 0L)
+                        }?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+                            ?: throw SecurityException("Tidak dapat membaca folder ini.")
+                    }
+                }
+                result.onSuccess { entries = it }.onFailure { error = it.localizedMessage ?: "Tidak dapat membaca folder ini" }
+                loading = false
             }
         }
 
@@ -163,15 +186,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(currentUri) { currentUri?.let { loadFolder(it) } }
+        LaunchedEffect(currentUri, currentFile) {
+            when { currentFile != null -> loadFileFolder(currentFile!!); currentUri != null -> loadFolder(currentUri!!); else -> entries = emptyList() }
+        }
 
         // Debounced search: query providers off the UI thread, then let Rust filter/sort.
-        LaunchedEffect(query, treeUri, currentUri, entries) {
+        LaunchedEffect(query, treeUri, currentUri, currentFile, entries) {
             delay(if (query.isBlank()) 0L else 140L)
             searching = query.isNotBlank()
             val term = query.trim()
             val candidates = withContext(Dispatchers.IO) {
-                if (term.isBlank()) {
+                if (term.isBlank() || currentFile != null) {
                     entries
                 } else {
                     val root = treeUri
@@ -215,14 +240,14 @@ class MainActivity : ComponentActivity() {
             }
 
             val packed = candidates.joinToString("\n") {
-                "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t${it.uri}\t${it.size}"
+                "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t${it.key}\t${it.size}"
             }
             val sortedText = withContext(Dispatchers.Default) {
                 runCatching {
                     RustCore.filterAndSort(packed, term)
                 }.getOrDefault("")
             }
-            val byUri = candidates.associateBy { it.uri.toString() }
+            val byUri = candidates.associateBy { it.key }
             visibleEntries = sortedText.lineSequence()
                 .filter { it.isNotBlank() }
                 .mapNotNull { line ->
@@ -261,7 +286,7 @@ class MainActivity : ComponentActivity() {
                         Column(Modifier.weight(1f)) {
                             Text("RFiles", style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold)
-                            Text(if (currentUri == null) "Ruang untuk semua file kamu" else "Penyimpanan perangkat",
+                            Text(if (currentUri == null && currentFile == null) "Ruang untuk semua file kamu" else "Penyimpanan perangkat",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -292,7 +317,7 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(20.dp))
 
-                    if (currentUri == null) {
+                    if (currentUri == null && currentFile == null) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 28.dp),
@@ -326,7 +351,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                         Spacer(Modifier.height(16.dp))
                                         Button(
-                                            onClick = { if (allFilesGranted) picker.launch(null) else openAllFilesSettings() },
+                                            onClick = { if (allFilesGranted) { val root = Environment.getExternalStorageDirectory(); currentFile = root; filePathStack = listOf(root) } else openAllFilesSettings() },
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(15.dp),
                                             contentPadding = PaddingValues(vertical = 14.dp)
@@ -379,14 +404,11 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = {
-                                if (pathStack.size > 1) {
-                                    pathStack = pathStack.dropLast(1)
-                                    currentUri = pathStack.last()
-                                } else {
-                                    currentUri = null
-                                    treeUri = null
-                                    pathStack = emptyList()
-                                }
+                                if (currentFile != null) {
+                                    if (filePathStack.size > 1) { filePathStack = filePathStack.dropLast(1); currentFile = filePathStack.last() }
+                                    else { currentFile = null; filePathStack = emptyList() }
+                                } else if (pathStack.size > 1) { pathStack = pathStack.dropLast(1); currentUri = pathStack.last() }
+                                else { currentUri = null; treeUri = null; pathStack = emptyList() }
                             }) { Icon(Icons.Default.ArrowBack, "Kembali") }
                             Column(Modifier.weight(1f)) {
                                 Text("Jelajahi file", style = MaterialTheme.typography.titleLarge,
@@ -425,12 +447,12 @@ class MainActivity : ComponentActivity() {
                                 contentPadding = PaddingValues(bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
-                                items(visibleEntries, key = { it.uri.toString() }) { file ->
+                                items(visibleEntries, key = { it.key }) { file ->
                                     Row(
                                         Modifier.fillMaxWidth().clickable {
                                             if (file.isDirectory) {
-                                                pathStack = pathStack + file.uri
-                                                currentUri = file.uri
+                                                if (file.file != null) { currentFile = file.file; filePathStack = filePathStack + file.file }
+                                                else if (file.uri != null) { pathStack = pathStack + file.uri; currentUri = file.uri }
                                             }
                                         }.padding(horizontal = 12.dp, vertical = 13.dp),
                                         verticalAlignment = Alignment.CenterVertically
