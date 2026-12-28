@@ -4,7 +4,7 @@ A lightweight Android file manager with a Rust-powered filesystem core and a nat
 
 ## Architecture
 
-- **Jetpack Compose / Kotlin:** screens, UI state, search ranking, SAF integration, thumbnails, ZIP workflows, and Android intents.
+- **Jetpack Compose / Kotlin:** screens, UI state, SAF integration, thumbnails, ZIP workflows, and Android intents. Search filtering, relevance ranking, and sorting live in the independently tested `FileSearchEngine`.
 - **FileSystemRepository:** Kotlin boundary for filesystem-backed operations and decoding Rust results.
 - **Rust + JNI:** native directory enumeration, bounded recursive scans, metadata collection, and basic filesystem operations (create, read, write, rename, copy, move, delete).
 - **Storage Access Framework:** user-selected folders are accessed through persisted document-tree URI grants. Provider capabilities vary by device and provider.

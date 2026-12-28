@@ -485,44 +485,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val displayedCandidates = candidates.filter { showHiddenFiles || !it.name.startsWith(".") }
-            val foldedTerm = term.lowercase(Locale.ROOT)
-            val selectedComparator: Comparator<FileEntry> = when (sortMode) {
-                "name_desc" -> compareByDescending<FileEntry> { it.foldedName }
-                "size_desc" -> compareByDescending<FileEntry> { it.size }.thenBy { it.foldedName }
-                "modified_desc" -> compareByDescending<FileEntry> { it.modifiedMs }.thenBy { it.foldedName }
-                "type" -> compareBy<FileEntry> {
-                    it.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                }.thenBy { it.foldedName }
-                else -> compareBy<FileEntry> { it.foldedName }
-            }
-            val relevanceComparator = compareBy<FileEntry> { entry ->
-                when {
-                    foldedTerm.isBlank() -> 0
-                    entry.foldedName == foldedTerm -> 0
-                    entry.foldedName.startsWith(foldedTerm) -> 1
-                    entry.foldedName.split(searchWordSeparator)
-                        .any { word -> word.startsWith(foldedTerm) } -> 2
-                    else -> 3
-                }
-            }
             visibleEntries = withContext(Dispatchers.Default) {
-                val filtered = displayedCandidates.asSequence()
-                    .filter { foldedTerm.isBlank() || it.foldedName.contains(foldedTerm) }
-                if (foldedTerm.isBlank() && currentFile != null && sortMode == "name_asc") {
-                    // Rust already returns native filesystem listings in this exact order.
-                    // Preserve that order instead of sorting the same entries again in Kotlin.
-                    filtered.distinctBy { it.key }.toList()
-                } else {
-                    filtered
-                        .sortedWith(
-                            relevanceComparator
-                                .thenByDescending { it.isDirectory }
-                                .then(selectedComparator)
-                        )
-                        .distinctBy { it.key }
-                        .toList()
-                }
+                FileSearchEngine.filterAndSort(
+                    candidates = candidates,
+                    query = term,
+                    showHiddenFiles = showHiddenFiles,
+                    sortMode = sortMode,
+                    preserveNativeNameOrder = term.isBlank() && currentFile != null && sortMode == "name_asc"
+                )
             }
             searching = query != debouncedQuery
         }
