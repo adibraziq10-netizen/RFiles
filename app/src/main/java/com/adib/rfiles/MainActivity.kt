@@ -36,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.FileInputStream
+import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
                 var entryCount = 0
                 fun addFile(file: File) {
                     require(++entryCount <= 10000) { "Terlalu banyak item untuk dikompres." }
+                    require(!Files.isSymbolicLink(file.toPath())) { "Arsip tidak mengikuti symbolic link." }
                     val relative = file.relativeTo(source.parentFile ?: source).invariantSeparatorsPath
                     if (file.isDirectory) {
                         val directoryName = if (relative.endsWith("/")) relative else "$relative/"
@@ -160,7 +162,8 @@ class MainActivity : ComponentActivity() {
                     require(output.mkdirs() || output.isDirectory) { "Tidak dapat membuat folder ${entry.name}" }
                 } else {
                     require(!output.exists()) { "File tujuan sudah ada: ${entry.name}" }
-                    require(output.parentFile?.mkdirs() != false) { "Tidak dapat membuat folder tujuan." }
+                    val parent = output.parentFile ?: error("Lokasi tujuan tidak valid.")
+                    require(parent.mkdirs() || parent.isDirectory) { "Tidak dapat membuat folder tujuan." }
                     output.outputStream().buffered().use { stream ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
