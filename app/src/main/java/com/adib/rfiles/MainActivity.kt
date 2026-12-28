@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -40,6 +41,8 @@ class MainActivity : ComponentActivity() {
         var currentUri by remember { mutableStateOf<Uri?>(null) }
         var pathStack by remember { mutableStateOf(listOf<Uri>()) }
         var entries by remember { mutableStateOf(listOf<FileEntry>()) }
+        var visibleEntries by remember { mutableStateOf(listOf<FileEntry>()) }
+        var searching by remember { mutableStateOf(false) }
         var query by remember { mutableStateOf("") }
         var loading by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -98,6 +101,72 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(currentUri) { currentUri?.let { loadFolder(it) } }
 
+        // Debounced search: query providers off the UI thread, then let Rust filter/sort.
+        LaunchedEffect(query, treeUri, currentUri, entries) {
+            delay(if (query.isBlank()) 0L else 140L)
+            searching = query.isNotBlank()
+            val term = query.trim()
+            val candidates = withContext(Dispatchers.IO) {
+                if (term.isBlank()) {
+                    entries
+                } else {
+                    val root = treeUri
+                    val providerResults = if (root != null) runCatching {
+                        val searchUri = DocumentsContract.buildSearchDocumentsUri(root, term)
+                        val found = mutableListOf<FileEntry>()
+                        contentResolver.query(
+                            searchUri,
+                            arrayOf(
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                                DocumentsContract.Document.COLUMN_SIZE
+                            ),
+                            null, null, null
+                        )?.use { cursor ->
+                            val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                            val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                            val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                            val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+                            while (cursor.moveToNext()) {
+                                val id = cursor.getString(idCol)
+                                val name = cursor.getString(nameCol) ?: "Unnamed"
+                                val mime = cursor.getString(mimeCol)
+                                val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
+                                found += FileEntry(
+                                    name,
+                                    DocumentsContract.buildDocumentUriUsingTree(root, id),
+                                    mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                                    size
+                                )
+                            }
+                        }
+                        found
+                    }.getOrNull() else null
+
+                    // null means the provider does not support search; empty means no matches.
+                    providerResults ?: entries
+                }
+            }
+
+            val packed = candidates.joinToString("\n") {
+                "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\n", " ")}\t${it.uri}\t${it.size}"
+            }
+            val sortedText = withContext(Dispatchers.Default) {
+                runCatching {
+                    RustCore.filterAndSort(packed, if (term.isBlank() || candidates !== entries) "" else term)
+                }.getOrDefault("")
+            }
+            visibleEntries = sortedText.lineSequence()
+                .filter { it.isNotBlank() }
+                .mapNotNull { line ->
+                    val uriText = line.split('\t', limit = 4).getOrNull(2)
+                    candidates.firstOrNull { it.uri.toString() == uriText }
+                }
+                .toList()
+            searching = false
+        }
+
         MaterialTheme(
             colorScheme = darkColorScheme(
                 primary = androidx.compose.ui.graphics.Color(0xFF9AB8FF),
@@ -141,7 +210,7 @@ class MainActivity : ComponentActivity() {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (currentUri == null) "Storage" else "Browse", style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text("${entries.size} items", style = MaterialTheme.typography.labelMedium,
+                        Text(if (searching) "Searching…" else "${visibleEntries.size} items", style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.height(10.dp))
@@ -173,16 +242,7 @@ class MainActivity : ComponentActivity() {
                             }
                             error != null -> Text(error!!, color = MaterialTheme.colorScheme.error)
                             else -> {
-                                val sorted = remember(entries, query) {
-                                    val packed = entries.joinToString("\n") {
-                                        "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\n", " ")}\t${it.uri}\t${it.size}"
-                                    }
-                                    runCatching { RustCore.filterAndSort(packed, query) }.getOrDefault("")
-                                        .lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
-                                            val p = line.split('\t', limit = 4)
-                                            if (p.size < 4) null else entries.firstOrNull { it.uri.toString() == p[2] }
-                                        }.toList()
-                                }
+                                val sorted = visibleEntries
                                 if (sorted.isEmpty()) {
                                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                                         Text(if (query.isBlank()) "This folder is empty" else "No matching files")
