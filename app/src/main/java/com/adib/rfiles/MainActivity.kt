@@ -140,7 +140,16 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.StartActivityForResult()
         ) {
             allFilesGranted = hasAllFilesAccess()
-            if (allFilesGranted) { val root = Environment.getExternalStorageDirectory(); currentFile = root; filePathStack = listOf(root); currentUri = null; treeUri = null }
+            if (allFilesGranted) {
+                val root = Environment.getExternalStorageDirectory()
+                currentFile = root
+                filePathStack = listOf(root)
+                currentUri = null
+                treeUri = null
+            } else {
+                currentFile = null
+                filePathStack = emptyList()
+            }
         }
         val notificationPermission = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
@@ -172,9 +181,11 @@ class MainActivity : ComponentActivity() {
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
-                contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    )
+                }
                 query = ""
                 debouncedQuery = ""
                 treeUri = uri
@@ -385,7 +396,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(
                         value = query, onValueChange = { query = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Cari di folder ini") },
+                        placeholder = { Text("Cari file dan folder") },
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                         trailingIcon = {
                             if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
