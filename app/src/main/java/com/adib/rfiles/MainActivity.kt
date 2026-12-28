@@ -212,7 +212,7 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         if (!folder.exists() || !folder.isDirectory || !folder.canRead()) throw SecurityException("Folder tidak dapat diakses.")
                         folder.listFiles()?.map { child ->
-                            FileEntry(child.name, file = child, isDirectory = child.isDirectory, size = if (child.isFile) child.length() else 0L)
+                            FileEntry(child.name, file = child, isDirectory = child.isDirectory, size = if (child.isDirectory) 0L else -1L)
                         }?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.foldedName })
                             ?: throw SecurityException("Tidak dapat membaca folder ini.")
                     }
