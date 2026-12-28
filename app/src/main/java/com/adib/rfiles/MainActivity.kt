@@ -148,7 +148,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FileThumbnail(entry: FileEntry) {
         val bitmap by produceState<Bitmap?>(initialValue = null, key1 = entry.key) {
-            value = withContext(Dispatchers.IO) { runCatching { decodeThumbnail(entry) }.getOrNull() }
+            val loaded = withContext(Dispatchers.IO) { runCatching { decodeThumbnail(entry) }.getOrNull() }
+            value = loaded
         }
         if (bitmap != null) {
             Image(
