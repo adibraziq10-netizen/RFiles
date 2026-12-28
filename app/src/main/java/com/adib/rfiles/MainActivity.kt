@@ -39,7 +39,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) { val key: String get() = file?.absolutePath ?: uri.toString() }
+data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) {
+    val key: String get() = file?.absolutePath ?: uri.toString()
+    val foldedName: String = name.lowercase()
+}
 
 class MainActivity : ComponentActivity() {
     private suspend fun scanFileTree(start: File, maxEntries: Int = 50000): List<FileEntry> =
@@ -62,7 +65,7 @@ class MainActivity : ComponentActivity() {
                         name = child.name,
                         file = child,
                         isDirectory = directory,
-                        size = if (directory) 0L else runCatching { child.length() }.getOrDefault(0L)
+                        size = if (directory) 0L else -1L
                     )
                     if (directory && child.canRead() && found.size < maxEntries) pending.addLast(child)
                     if (found.size >= maxEntries) break
@@ -210,7 +213,7 @@ class MainActivity : ComponentActivity() {
                         if (!folder.exists() || !folder.isDirectory || !folder.canRead()) throw SecurityException("Folder tidak dapat diakses.")
                         folder.listFiles()?.map { child ->
                             FileEntry(child.name, file = child, isDirectory = child.isDirectory, size = if (child.isFile) child.length() else 0L)
-                        }?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+                        }?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.foldedName })
                             ?: throw SecurityException("Tidak dapat membaca folder ini.")
                     }
                 }
@@ -304,7 +307,7 @@ class MainActivity : ComponentActivity() {
             if (term.isNotBlank() && currentFile != null) {
                 visibleEntries = entries.asSequence()
                     .filter { it.name.contains(term, ignoreCase = true) }
-                    .sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+                    .sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.foldedName })
                     .distinctBy { it.key }
                     .toList()
             }
@@ -369,7 +372,7 @@ class MainActivity : ComponentActivity() {
                         candidates.mapIndexedNotNull { index, entry ->
                             if (term.isBlank() || entry.name.contains(term, ignoreCase = true)) index to entry else null
                         }.sortedWith(compareByDescending<Pair<Int, FileEntry>> { it.second.isDirectory }
-                            .thenBy { it.second.name.lowercase() })
+                            .thenBy { it.second.foldedName })
                             .joinToString("\n") { (index, entry) ->
                                 "${if (entry.isDirectory) "1" else "0"}\t${entry.name}\t$index\t${entry.size}"
                             }
@@ -635,7 +638,7 @@ class MainActivity : ComponentActivity() {
                                         Column(Modifier.weight(1f)) {
                                             Text(file.name, maxLines = 1, fontWeight = FontWeight.Medium)
                                             Spacer(Modifier.height(3.dp))
-                                            Text(if (file.isDirectory) "Folder" else formatSize(file.size),
+                                            Text(if (file.isDirectory) "Folder" else if (file.size < 0L) "File" else formatSize(file.size),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
