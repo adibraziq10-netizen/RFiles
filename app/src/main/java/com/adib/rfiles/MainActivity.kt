@@ -534,8 +534,16 @@ class MainActivity : ComponentActivity() {
                                 query = ""
                                 debouncedQuery = ""
                                 if (currentFile != null) {
-                                    if (filePathStack.size > 1) { filePathStack = filePathStack.dropLast(1); currentFile = filePathStack.last() }
-                                    else { currentFile = null; filePathStack = emptyList() }
+                                    if (filePathStack.size > 1) {
+                                        filePathStack = filePathStack.dropLast(1)
+                                        currentFile = filePathStack.last()
+                                    } else {
+                                        // Keep the storage root open; granted users should never fall
+                                        // back to the welcome screen or an empty explorer state.
+                                        val root = Environment.getExternalStorageDirectory()
+                                        currentFile = root
+                                        filePathStack = listOf(root)
+                                    }
                                 } else if (pathStack.size > 1) { pathStack = pathStack.dropLast(1); currentUri = pathStack.last() }
                                 else { currentUri = null; treeUri = null; pathStack = emptyList() }
                             }) { Icon(Icons.Default.ArrowBack, "Kembali") }
