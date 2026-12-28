@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: rfiles-android-\${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,8 +21,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
       - name: Install Android platform and build tools
@@ -28,43 +31,57 @@ jobs:
           targets: aarch64-linux-android, armv7-linux-androideabi
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
-      - name: Check Rust code
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Format Rust code
+        run: cargo fmt --all -- --check
+        working-directory: rust-core
+      - name: Test and lint Rust code
+        run: |
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
         working-directory: rust-core
       - name: Build Rust libraries
         run: cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
         working-directory: rust-core
       - name: Restore permanent Android signing key
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: \${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           test -n "$ANDROID_KEYSTORE_BASE64"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/rfiles-release.jks"
+          test -s "$RUNNER_TEMP/rfiles-release.jks"
+          chmod 600 "$RUNNER_TEMP/rfiles-release.jks"
           echo "RFILES_KEYSTORE_PATH=$RUNNER_TEMP/rfiles-release.jks" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
       - name: Run Android lint and build APKs
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: \${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: \${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: \${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           test -n "$ANDROID_KEYSTORE_PASSWORD"
           test -n "$ANDROID_KEY_ALIAS"
           test -n "$ANDROID_KEY_PASSWORD"
-          gradle lintDebug assembleDebug assembleRelease -PRFILES_VERSION_CODE=${{ github.run_number }}
+          keytool -list -keystore "$RFILES_KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+          gradle lintDebug assembleDebug assembleRelease -PRFILES_VERSION_CODE=\${{ github.run_number }}
+      - name: Generate release checksum
+        run: sha256sum app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/app-release.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: RFiles-apks
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/app-release.apk.sha256
       - name: Publish signed release APK
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: \${{ github.token }}
         run: |
-          VERSION="0.1.${{ github.run_number }}"
-          gh release create "v$VERSION" app/build/outputs/apk/release/app-release.apk \
+          set -euo pipefail
+          VERSION="0.1.\${{ github.run_number }}"
+          gh release create "v$VERSION" app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/app-release.apk.sha256 \
             --title "RFiles $VERSION" \
             --notes "Automated RFiles release. Install/update using the signed APK."
