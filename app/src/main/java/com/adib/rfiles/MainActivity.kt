@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -147,12 +146,13 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun FileThumbnail(entry: FileEntry) {
-        val bitmap by produceState<Bitmap?>(initialValue = null, key1 = entry.key) {
-            value = withContext(Dispatchers.IO) { runCatching { decodeThumbnail(entry) }.getOrNull() }
+        val bitmap = remember(entry.key) { mutableStateOf<Bitmap?>(null) }
+        LaunchedEffect(entry.key) {
+            bitmap.value = withContext(Dispatchers.IO) { runCatching { decodeThumbnail(entry) }.getOrNull() }
         }
-        if (bitmap != null) {
+        if (bitmap.value != null) {
             Image(
-                bitmap = bitmap!!.asImageBitmap(),
+                bitmap = bitmap.value!!.asImageBitmap(),
                 contentDescription = entry.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
