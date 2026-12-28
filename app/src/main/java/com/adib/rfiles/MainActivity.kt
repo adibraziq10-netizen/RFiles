@@ -16,6 +16,7 @@ import android.util.LruCache
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -337,6 +338,37 @@ class MainActivity : ComponentActivity() {
                 filePathStack = emptyList()
                 pathStack = listOf(uri)
             }
+        }
+
+        fun navigateBack() {
+            if (selectedKeys.isNotEmpty()) {
+                selectedKeys = emptySet()
+                return
+            }
+            query = ""
+            debouncedQuery = ""
+            if (currentFile != null) {
+                if (filePathStack.size > 1) {
+                    filePathStack = filePathStack.dropLast(1)
+                    currentFile = filePathStack.last()
+                } else {
+                    currentFile = null
+                    filePathStack = emptyList()
+                }
+            } else if (currentUri != null) {
+                if (pathStack.size > 1) {
+                    pathStack = pathStack.dropLast(1)
+                    currentUri = pathStack.last()
+                } else {
+                    currentUri = null
+                    treeUri = null
+                    pathStack = emptyList()
+                }
+            }
+        }
+
+        BackHandler(enabled = currentFile != null || currentUri != null || selectedKeys.isNotEmpty()) {
+            navigateBack()
         }
 
         fun loadFileFolder(folder: File) {
@@ -919,23 +951,9 @@ if (currentUri == null && currentFile == null) {
                             ?: "Folder terpilih"
                         Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = {
-                                query = ""
-                                debouncedQuery = ""
-                                if (currentFile != null) {
-                                    if (filePathStack.size > 1) {
-                                        filePathStack = filePathStack.dropLast(1)
-                                        currentFile = filePathStack.last()
-                                    } else {
-                                        // Keep the storage root open; granted users should never fall
-                                        // back to the welcome screen or an empty explorer state.
-                                        val root = Environment.getExternalStorageDirectory()
-                                        currentFile = root
-                                        filePathStack = listOf(root)
-                                    }
-                                } else if (pathStack.size > 1) { pathStack = pathStack.dropLast(1); currentUri = pathStack.last() }
-                                else { currentUri = null; treeUri = null; pathStack = emptyList() }
-                            }) { Icon(Icons.Default.ArrowBack, "Kembali") }
+                            IconButton(onClick = { navigateBack() }) {
+                                Icon(Icons.Default.ArrowBack, "Kembali")
+                            }
                             Column(Modifier.weight(1f)) {
                                 Text(if (selectedKeys.isEmpty()) currentFolderTitle else "${selectedKeys.size} dipilih", style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
