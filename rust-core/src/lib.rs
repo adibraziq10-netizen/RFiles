@@ -83,7 +83,7 @@ fn filter_and_sort(input: &str, needle: &str) -> String {
         Some(Row { raw, kind, name, folded, rank })
     }).collect();
     rows.sort_unstable_by(|a, b| a.rank.cmp(&b.rank)
-        .then_with(|| b.kind.cmp(a.kind))
+        .then_with(|| a.kind.cmp(b.kind))
         .then_with(|| a.folded.cmp(&b.folded))
         .then_with(|| a.name.cmp(b.name)));
     rows.into_iter().map(|row| row.raw).collect::<Vec<_>>().join("\n")
