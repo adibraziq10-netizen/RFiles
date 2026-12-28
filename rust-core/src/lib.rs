@@ -2,6 +2,13 @@ use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 
+struct Row<'a> {
+    raw: &'a str,
+    kind: &'a str,
+    name: &'a str,
+    folded: String,
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_adib_rfiles_RustCore_filterAndSort(
     mut env: JNIEnv,
@@ -18,27 +25,28 @@ pub extern "system" fn Java_com_adib_rfiles_RustCore_filterAndSort(
         Err(_) => return std::ptr::null_mut(),
     };
 
-    let needle = needle.to_lowercase();
-    let mut rows: Vec<&str> = input
+    let needle = needle.trim().to_lowercase();
+    let mut rows: Vec<Row<'_>> = input
         .lines()
-        .filter(|line| {
-            let mut fields = line.splitn(4, '\t');
-            let _kind = fields.next();
-            fields.next().map(|name| name.to_lowercase().contains(&needle)).unwrap_or(false)
+        .filter_map(|raw| {
+            let mut fields = raw.splitn(4, '\t');
+            let kind = fields.next()?;
+            let name = fields.next()?;
+            let folded = name.to_lowercase();
+            if !needle.is_empty() && !folded.contains(&needle) {
+                return None;
+            }
+            Some(Row { raw, kind, name, folded })
         })
         .collect();
 
     rows.sort_unstable_by(|a, b| {
-        let mut left = a.splitn(4, '\t');
-        let mut right = b.splitn(4, '\t');
-        let left_kind = left.next().unwrap_or("0");
-        let right_kind = right.next().unwrap_or("0");
-        let left_name = left.next().unwrap_or("");
-        let right_name = right.next().unwrap_or("");
-        right_kind.cmp(left_kind).then_with(|| left_name.to_lowercase().cmp(&right_name.to_lowercase()))
+        b.kind.cmp(a.kind)
+            .then_with(|| a.folded.cmp(&b.folded))
+            .then_with(|| a.name.cmp(b.name))
     });
 
-    let output = rows.join("\n");
+    let output = rows.into_iter().map(|row| row.raw).collect::<Vec<_>>().join("\n");
     match env.new_string(output) {
         Ok(value) => value.into_raw(),
         Err(_) => std::ptr::null_mut(),
