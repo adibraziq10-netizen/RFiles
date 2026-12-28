@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity() {
         var dialogName by remember { mutableStateOf("") }
         var editorText by remember { mutableStateOf("") }
         var editorTarget by remember { mutableStateOf<File?>(null) }
-        var clipboardPath by remember { mutableStateOf<File?>(null) }
+        var clipboardEntry by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardIsCut by remember { mutableStateOf(false) }
 
         val allFilesSettings = rememberLauncherForActivityResult(
@@ -393,69 +393,109 @@ class MainActivity : ComponentActivity() {
         }
 
         fun createItem(isDirectory: Boolean) {
-            val parent = currentFile ?: run {
-                android.widget.Toast.makeText(this@MainActivity, "Operasi ini untuk folder penyimpanan biasa. Dukungan SAF akan ditambahkan terpisah.", android.widget.Toast.LENGTH_LONG).show()
-                return
-            }
             val name = dialogName.trim()
             if (name.isBlank() || name == "." || name == ".." || name.contains('/')) {
                 android.widget.Toast.makeText(this@MainActivity, "Nama tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
-            val target = parent.resolve(name)
+            val parentFile = currentFile
+            val parentUri = currentUri
+            if (parentFile == null && parentUri == null) return
             dialogMode = ""
-            runFileOperation(
-                { if (isDirectory) RustCore.createDirectory(target.absolutePath) else RustCore.createFile(target.absolutePath) },
-                if (isDirectory) "Folder dibuat." else "File dibuat."
-            )
+            runFileOperation({
+                if (parentFile != null) {
+                    val target = parentFile.resolve(name)
+                    if (isDirectory) RustCore.createDirectory(target.absolutePath) else RustCore.createFile(target.absolutePath)
+                } else {
+                    val mime = if (isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else "text/plain"
+                    val created = DocumentsContract.createDocument(contentResolver, parentUri!!, mime, name)
+                    if (created != null) "OK" else "ERROR:Provider gagal membuat item"
+                }
+            }, if (isDirectory) "Folder dibuat." else "File dibuat.")
         }
 
         fun pasteClipboard() {
-            val source = clipboardPath ?: return
-            val destinationFolder = currentFile ?: return
-            val destination = destinationFolder.resolve(source.name)
-            if (source.absolutePath == destination.absolutePath || destination.absolutePath.startsWith(source.absolutePath + File.separator)) {
-                android.widget.Toast.makeText(this@MainActivity, "Tujuan tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
-                return
-            }
-            runFileOperation(
-                { if (clipboardIsCut) RustCore.movePath(source.absolutePath, destination.absolutePath)
-                  else RustCore.copyPath(source.absolutePath, destination.absolutePath) },
-                if (clipboardIsCut) "File dipindahkan." else "File disalin."
-            )
-            if (clipboardIsCut) clipboardPath = null
+            val source = clipboardEntry ?: return
+            val destinationFile = currentFile
+            val destinationUri = currentUri
+            if (destinationFile == null && destinationUri == null) return
+            runFileOperation({
+                when {
+                    source.file != null && destinationFile != null -> {
+                        val destination = destinationFile.resolve(source.name)
+                        if (destination.absolutePath == source.file.absolutePath ||
+                            destination.absolutePath.startsWith(source.file.absolutePath + File.separator)) {
+                            "ERROR:Tujuan tidak valid"
+                        } else if (clipboardIsCut) RustCore.movePath(source.file.absolutePath, destination.absolutePath)
+                        else RustCore.copyPath(source.file.absolutePath, destination.absolutePath)
+                    }
+                    source.uri != null && destinationUri != null -> {
+                        val result = if (clipboardIsCut) {
+                            DocumentsContract.moveDocument(contentResolver, source.uri, source.uri, destinationUri)
+                        } else {
+                            DocumentsContract.copyDocument(contentResolver, source.uri, destinationUri)
+                        }
+                        if (result != null) "OK" else "ERROR:Provider tidak mendukung operasi ini"
+                    }
+                    else -> "ERROR:Salin antar jenis penyimpanan belum didukung"
+                }
+            }, if (clipboardIsCut) "Item dipindahkan." else "Item disalin.")
+            if (clipboardIsCut) clipboardEntry = null
         }
 
-        fun openTextEditor(file: File) {
+        fun openTextEditor(entry: FileEntry) {
             lifecycleScope.launch {
-                val result = withContext(Dispatchers.IO) { RustCore.readText(file.absolutePath) }
-                if (result.startsWith("OK\n")) {
-                    editorTarget = file
-                    editorText = result.substring(3)
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (entry.file != null) {
+                            val raw = RustCore.readText(entry.file.absolutePath)
+                            if (!raw.startsWith("OK\n")) error(raw.removePrefix("ERROR:"))
+                            raw.substring(3)
+                        } else {
+                            val uri = entry.uri ?: error("File tidak tersedia")
+                            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                                ?: error("Tidak dapat membaca file")
+                        }
+                    }
+                }
+                result.onSuccess {
+                    editorTarget = entry
+                    editorText = it
                     dialogMode = "edit_text"
-                } else {
-                    android.widget.Toast.makeText(this@MainActivity, result.removePrefix("ERROR:"), android.widget.Toast.LENGTH_LONG).show()
+                }.onFailure {
+                    android.widget.Toast.makeText(this@MainActivity, it.localizedMessage ?: "Tidak dapat membaca file.", android.widget.Toast.LENGTH_LONG).show()
                 }
             }
         }
 
         fun renameSelected() {
-            val target = actionTarget?.file ?: return
+            val target = actionTarget ?: return
             val name = dialogName.trim()
             if (name.isBlank() || name == "." || name == ".." || name.contains('/')) {
                 android.widget.Toast.makeText(this@MainActivity, "Nama tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
-            val destination = target.parentFile?.resolve(name) ?: return
             dialogMode = ""
-            runFileOperation({ RustCore.renamePath(target.absolutePath, destination.absolutePath) }, "Nama berhasil diubah.")
+            runFileOperation({
+                if (target.file != null) {
+                    val destination = target.file.parentFile?.resolve(name) ?: error("Path tidak valid")
+                    RustCore.renamePath(target.file.absolutePath, destination.absolutePath)
+                } else {
+                    val renamed = target.uri?.let { DocumentsContract.renameDocument(contentResolver, it, name) }
+                    if (renamed != null) "OK" else "ERROR:Provider gagal mengubah nama"
+                }
+            }, "Nama berhasil diubah.")
             actionTarget = null
         }
 
         fun deleteSelected() {
-            val target = actionTarget?.file ?: return
+            val target = actionTarget ?: return
             dialogMode = ""
-            runFileOperation({ RustCore.deletePath(target.absolutePath) }, "Item dihapus.")
+            runFileOperation({
+                if (target.file != null) RustCore.deletePath(target.file.absolutePath)
+                else if (target.uri != null && DocumentsContract.deleteDocument(contentResolver, target.uri)) "OK"
+                else "ERROR:Provider gagal menghapus item"
+            }, "Item dihapus.")
             actionTarget = null
         }
 
@@ -537,7 +577,7 @@ class MainActivity : ComponentActivity() {
                             Icon(Icons.Default.Settings, "Pengaturan izin")
                         }
                         IconButton(
-                            enabled = clipboardPath != null && currentFile != null,
+                            enabled = clipboardEntry != null && (currentFile != null || currentUri != null),
                             onClick = { pasteClipboard() }
                         ) { Icon(Icons.Default.ContentPaste, "Tempel") }
                         Box {
@@ -799,7 +839,7 @@ class MainActivity : ComponentActivity() {
                                                     text = { Text("Salin") },
                                                     leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
                                                     onClick = {
-                                                        clipboardPath = file.file
+                                                        clipboardEntry = file
                                                         clipboardIsCut = false
                                                         actionTarget = null
                                                     }
@@ -827,7 +867,7 @@ class MainActivity : ComponentActivity() {
                                                         leadingIcon = { Icon(Icons.Default.Edit, null) },
                                                         onClick = {
                                                             actionTarget = null
-                                                            file.file?.let { openTextEditor(it) }
+                                                            openTextEditor(file)
                                                         }
                                                     )
                                                 }
@@ -896,7 +936,14 @@ class MainActivity : ComponentActivity() {
                                     if (target != null) {
                                         val textToSave = editorText
                                         dialogMode = ""
-                                        runFileOperation({ RustCore.writeText(target.absolutePath, textToSave) }, "Teks disimpan.")
+                                        runFileOperation({
+                                            if (target.file != null) RustCore.writeText(target.file.absolutePath, textToSave)
+                                            else if (target.uri != null) {
+                                                contentResolver.openOutputStream(target.uri, "wt")?.use { it.write(textToSave.toByteArray(Charsets.UTF_8)) }
+                                                    ?: error("Tidak dapat menyimpan file")
+                                                "OK"
+                                            } else "ERROR:Target file tidak valid"
+                                        }, "Teks disimpan.")
                                     } else dialogMode = ""
                                 }
                             }
