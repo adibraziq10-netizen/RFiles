@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import java.io.File
+import java.util.Locale
 import android.util.LruCache
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
