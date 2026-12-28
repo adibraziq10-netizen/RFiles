@@ -847,6 +847,70 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            if (dialogMode.isNotEmpty()) {
+                AlertDialog(
+                    onDismissRequest = { dialogMode = ""; actionTarget = null },
+                    title = {
+                        Text(
+                            when (dialogMode) {
+                                "create_folder" -> "Buat folder"
+                                "create_file" -> "Buat file teks"
+                                "rename" -> "Ubah nama"
+                                "delete_confirm" -> "Hapus item?"
+                                "edit_text" -> "Editor teks"
+                                else -> "RFiles"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        when (dialogMode) {
+                            "create_folder", "create_file", "rename" -> {
+                                OutlinedTextField(
+                                    value = dialogName,
+                                    onValueChange = { dialogName = it },
+                                    singleLine = true,
+                                    label = { Text("Nama") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            "delete_confirm" -> Text("Item ini dan seluruh isi foldernya akan dihapus. Tindakan ini tidak dapat dibatalkan.")
+                            "edit_text" -> OutlinedTextField(
+                                value = editorText,
+                                onValueChange = { editorText = it },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 480.dp),
+                                label = { Text("Isi file") },
+                                minLines = 8
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            when (dialogMode) {
+                                "create_folder" -> createItem(true)
+                                "create_file" -> createItem(false)
+                                "rename" -> renameSelected()
+                                "delete_confirm" -> deleteSelected()
+                                "edit_text" -> {
+                                    val target = editorTarget
+                                    if (target != null) {
+                                        val textToSave = editorText
+                                        dialogMode = ""
+                                        runFileOperation({ RustCore.writeText(target.absolutePath, textToSave) }, "Teks disimpan.")
+                                    } else dialogMode = ""
+                                }
+                            }
+                        }) {
+                            Text(if (dialogMode == "delete_confirm") "Hapus" else if (dialogMode == "edit_text") "Simpan" else "Lanjut")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { dialogMode = ""; actionTarget = null }) { Text("Batal") }
+                    },
+                    shape = RoundedCornerShape(24.dp)
+                )
+            }
+
             if (showPermissionDialog) {
                 AlertDialog(
                     onDismissRequest = { showPermissionDialog = false },
