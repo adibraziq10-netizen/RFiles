@@ -411,12 +411,13 @@ class MainActivity : ComponentActivity() {
             currentUri?.let { loadFolder(it) }
         }
 
-        fun runFileOperation(operation: () -> String, successMessage: String) {
+        fun runFileOperation(operation: () -> String, successMessage: String, onSuccess: () -> Unit = {}) {
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) { runCatching(operation) }
                 result.onSuccess { status ->
                     if (status == "OK") {
                         android.widget.Toast.makeText(this@MainActivity, successMessage, android.widget.Toast.LENGTH_SHORT).show()
+                        onSuccess()
                         refreshCurrentFolder()
                     } else {
                         android.widget.Toast.makeText(this@MainActivity, status.removePrefix("ERROR:"), android.widget.Toast.LENGTH_LONG).show()
@@ -474,8 +475,9 @@ class MainActivity : ComponentActivity() {
                     }
                     else -> "ERROR:Salin antar jenis penyimpanan belum didukung"
                 }
-            }, if (clipboardIsCut) "Item dipindahkan." else "Item disalin.")
-            if (clipboardIsCut) clipboardEntry = null
+            }, if (clipboardIsCut) "Item dipindahkan." else "Item disalin.") {
+                if (clipboardIsCut) clipboardEntry = null
+            }
         }
 
         fun openTextEditor(entry: FileEntry) {
