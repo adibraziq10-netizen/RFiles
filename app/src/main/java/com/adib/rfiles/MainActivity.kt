@@ -12,8 +12,8 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import java.io.File
-import org.json.JSONObject
 import java.util.Locale
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -48,36 +48,15 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) {
-    val key: String get() = file?.absolutePath ?: uri.toString()
-    val foldedName: String = name.lowercase(Locale.ROOT)
-}
-
-/** Decode the structured listing emitted by the Rust filesystem engine. */
-private fun decodeRustEntries(raw: String): List<FileEntry> {
-    val response = JSONObject(raw)
-    val error = response.optString("error").takeIf { it.isNotBlank() }
-    if (error != null) throw IllegalStateException(error)
-    val items = response.optJSONArray("entries") ?: return emptyList()
-    return buildList(items.length()) {
-        for (index in 0 until items.length()) {
-            val item = items.getJSONObject(index)
-            add(
-                FileEntry(
-                    name = item.getString("name"),
-                    file = File(item.getString("path")),
-                    isDirectory = item.getBoolean("is_directory"),
-                    size = item.optLong("size", -1L)
-                )
-            )
-        }
-    }
-}
-
 class MainActivity : ComponentActivity() {
+    private val thumbnailCache = object : LruCache<String, Bitmap>(6 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
     private suspend fun scanFileTree(start: File, maxEntries: Int = 50000): List<FileEntry> =
         withContext(Dispatchers.IO) {
-            decodeRustEntries(RustCore.scanTree(start.absolutePath, maxEntries))
+            FileSystemRepository.scanTree(start.absolutePath, maxEntries)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -153,13 +132,24 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun FileThumbnail(entry: FileEntry) {
-        val bitmap = remember(entry.key) { mutableStateOf<Bitmap?>(null) }
-        LaunchedEffect(entry.key) {
-            bitmap.value = withContext(Dispatchers.IO) { runCatching { decodeThumbnail(entry) }.getOrNull() }
+        val cacheKey = remember(entry.key, entry.size) {
+            val file = entry.file
+            if (file != null) "${entry.key}:${file.lastModified()}:${file.length()}"
+            else "${entry.key}:${entry.size}"
         }
-        if (bitmap.value != null) {
+        var bitmap by remember(cacheKey) { mutableStateOf(thumbnailCache.get(cacheKey)) }
+        LaunchedEffect(cacheKey) {
+            if (bitmap == null) {
+                val decoded = withContext(Dispatchers.IO) {
+                    runCatching { decodeThumbnail(entry) }.getOrNull()
+                }
+                if (decoded != null) thumbnailCache.put(cacheKey, decoded)
+                bitmap = decoded
+            }
+        }
+        if (bitmap != null) {
             Image(
-                bitmap = bitmap.value!!.asImageBitmap(),
+                bitmap = bitmap!!.asImageBitmap(),
                 contentDescription = entry.name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -365,7 +355,7 @@ class MainActivity : ComponentActivity() {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         if (!folder.exists() || !folder.isDirectory || !folder.canRead()) throw SecurityException("Folder tidak dapat diakses.")
-                        decodeRustEntries(RustCore.listDirectory(folder.absolutePath))
+                        FileSystemRepository.listDirectory(folder.absolutePath)
                     }
                 }
                 if (currentFile == folder) {
@@ -391,7 +381,8 @@ class MainActivity : ComponentActivity() {
                                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                                 DocumentsContract.Document.COLUMN_MIME_TYPE,
-                                DocumentsContract.Document.COLUMN_SIZE
+                                DocumentsContract.Document.COLUMN_SIZE,
+                                DocumentsContract.Document.COLUMN_LAST_MODIFIED
                             ),
                             null, null, null
                         ) ?: error("Penyedia penyimpanan tidak dapat membaca folder ini")
@@ -400,13 +391,15 @@ class MainActivity : ComponentActivity() {
                             val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                             val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                             val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+                            val modifiedCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                             while (cursor.moveToNext()) {
                                 val id = cursor.getString(idCol)
                                 val name = cursor.getString(nameCol) ?: "Unnamed"
                                 val mime = cursor.getString(mimeCol)
                                 val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
+                                val modifiedMs = if (modifiedCol >= 0 && !cursor.isNull(modifiedCol)) cursor.getLong(modifiedCol) else 0L
                                 val uri = DocumentsContract.buildDocumentUriUsingTree(folder, id)
-                                found += FileEntry(name = name, uri = uri, isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR, size = size)
+                                found += FileEntry(name = name, uri = uri, isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR, size = size, modifiedMs = modifiedMs)
                             }
                         }
                         found
@@ -491,7 +484,8 @@ class MainActivity : ComponentActivity() {
                                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                                 DocumentsContract.Document.COLUMN_MIME_TYPE,
-                                DocumentsContract.Document.COLUMN_SIZE
+                                DocumentsContract.Document.COLUMN_SIZE,
+                                DocumentsContract.Document.COLUMN_LAST_MODIFIED
                             ),
                             null, null, null
                         ) ?: error("Search is not supported by this storage provider")
@@ -500,16 +494,19 @@ class MainActivity : ComponentActivity() {
                             val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                             val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
                             val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+                            val modifiedCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                             while (cursor.moveToNext()) {
                                 val id = cursor.getString(idCol)
                                 val name = cursor.getString(nameCol) ?: "Unnamed"
                                 val mime = cursor.getString(mimeCol)
                                 val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
+                                val modifiedMs = if (modifiedCol >= 0 && !cursor.isNull(modifiedCol)) cursor.getLong(modifiedCol) else 0L
                                 found += FileEntry(
                                     name = name,
                                     uri = DocumentsContract.buildDocumentUriUsingTree(root, id),
                                     isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
-                                    size = size
+                                    size = size,
+                                    modifiedMs = modifiedMs
                                 )
                             }
                         }
@@ -524,6 +521,7 @@ class MainActivity : ComponentActivity() {
             val selectedComparator: Comparator<FileEntry> = when (sortMode) {
                 "name_desc" -> compareByDescending<FileEntry> { it.foldedName }
                 "size_desc" -> compareByDescending<FileEntry> { it.size }.thenBy { it.foldedName }
+                "modified_desc" -> compareByDescending<FileEntry> { it.modifiedMs }.thenBy { it.foldedName }
                 "type" -> compareBy<FileEntry> {
                     it.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 }.thenBy { it.foldedName }
@@ -589,7 +587,7 @@ class MainActivity : ComponentActivity() {
             runFileOperation({
                 if (parentFile != null) {
                     val target = parentFile.resolve(name)
-                    if (isDirectory) RustCore.createDirectory(target.absolutePath) else RustCore.createFile(target.absolutePath)
+                    if (isDirectory) FileSystemRepository.createDirectory(target.absolutePath) else FileSystemRepository.createFile(target.absolutePath)
                 } else {
                     val mime = if (isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else "text/plain"
                     val created = DocumentsContract.createDocument(contentResolver, parentUri!!, mime, name)
@@ -613,8 +611,8 @@ class MainActivity : ComponentActivity() {
                         if (destination.absolutePath == source.file.absolutePath ||
                             destination.absolutePath.startsWith(source.file.absolutePath + File.separator)) {
                             "ERROR:Tujuan tidak valid"
-                        } else if (isCut) RustCore.movePath(source.file.absolutePath, destination.absolutePath)
-                        else RustCore.copyPath(source.file.absolutePath, destination.absolutePath)
+                        } else if (isCut) FileSystemRepository.movePath(source.file.absolutePath, destination.absolutePath)
+                        else FileSystemRepository.copyPath(source.file.absolutePath, destination.absolutePath)
                     }
                     source.uri != null && destinationUri != null -> {
                         val result = if (isCut) {
@@ -637,7 +635,7 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         if (entry.file != null) {
                             require(entry.file.length() <= maxTextBytes) { "File teks terlalu besar. Batas editor 2 MB." }
-                            val raw = RustCore.readText(entry.file.absolutePath)
+                            val raw = FileSystemRepository.readText(entry.file.absolutePath)
                             if (!raw.startsWith("OK\n")) error(raw.removePrefix("ERROR:"))
                             raw.substring(3)
                         } else {
@@ -668,7 +666,7 @@ class MainActivity : ComponentActivity() {
             runFileOperation({
                 if (target.file != null) {
                     val destination = target.file.parentFile?.resolve(name) ?: error("Path tidak valid")
-                    RustCore.renamePath(target.file.absolutePath, destination.absolutePath)
+                    FileSystemRepository.renamePath(target.file.absolutePath, destination.absolutePath)
                 } else {
                     val renamed = target.uri?.let { DocumentsContract.renameDocument(contentResolver, it, name) }
                     if (renamed != null) "OK" else "ERROR:Provider gagal mengubah nama"
@@ -685,7 +683,7 @@ class MainActivity : ComponentActivity() {
             runFileOperation({
                 for (target in targets) {
                     val status = when {
-                        target.file != null -> RustCore.deletePath(target.file.absolutePath)
+                        target.file != null -> FileSystemRepository.deletePath(target.file.absolutePath)
                         target.uri != null && DocumentsContract.deleteDocument(contentResolver, target.uri) -> "OK"
                         else -> "ERROR:Gagal menghapus ${target.name}"
                     }
@@ -699,7 +697,7 @@ class MainActivity : ComponentActivity() {
             val target = actionTarget ?: return
             dialogMode = ""
             runFileOperation({
-                if (target.file != null) RustCore.deletePath(target.file.absolutePath)
+                if (target.file != null) FileSystemRepository.deletePath(target.file.absolutePath)
                 else if (target.uri != null && DocumentsContract.deleteDocument(contentResolver, target.uri)) "OK"
                 else "ERROR:Provider gagal menghapus item"
             }, "Item dihapus.")
@@ -917,6 +915,7 @@ class MainActivity : ComponentActivity() {
                                     DropdownMenuItem(text = { Text("Nama: A ke Z") }, onClick = { sortMode = "name_asc"; viewOptionsExpanded = false })
                                     DropdownMenuItem(text = { Text("Nama: Z ke A") }, onClick = { sortMode = "name_desc"; viewOptionsExpanded = false })
                                     DropdownMenuItem(text = { Text("Ukuran terbesar") }, onClick = { sortMode = "size_desc"; viewOptionsExpanded = false })
+                                    DropdownMenuItem(text = { Text("Terakhir diubah") }, onClick = { sortMode = "modified_desc"; viewOptionsExpanded = false })
                                     DropdownMenuItem(text = { Text("Jenis file") }, onClick = { sortMode = "type"; viewOptionsExpanded = false })
                                     HorizontalDivider()
                                     DropdownMenuItem(
@@ -1021,9 +1020,14 @@ class MainActivity : ComponentActivity() {
                                         Column(Modifier.weight(1f)) {
                                             Text(file.name, maxLines = 1, fontWeight = FontWeight.Medium)
                                             Spacer(Modifier.height(3.dp))
-                                            Text(if (file.isDirectory) "Folder" else if (file.size < 0L) "File" else formatSize(file.size),
+                                            Text(
+                                                buildString {
+                                                    append(if (file.isDirectory) "Folder" else if (file.size < 0L) "File" else formatSize(file.size))
+                                                    if (file.modifiedMs > 0L) append(" • ").append(formatModified(file.modifiedMs))
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                         Box {
                                             IconButton(onClick = { actionTarget = file }) {
@@ -1195,7 +1199,7 @@ class MainActivity : ComponentActivity() {
                                         } else {
                                             dialogMode = ""
                                             runFileOperation({
-                                                if (target.file != null) RustCore.writeText(target.file.absolutePath, textToSave)
+                                                if (target.file != null) FileSystemRepository.writeText(target.file.absolutePath, textToSave)
                                                 else if (target.uri != null) {
                                                     contentResolver.openOutputStream(target.uri, "wt")?.use { it.write(textToSave.toByteArray(Charsets.UTF_8)) }
                                                         ?: error("Tidak dapat menyimpan file")
@@ -1279,6 +1283,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private fun formatModified(timestamp: Long): String =
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+            .format(java.util.Date(timestamp))
 
     private fun formatSize(bytes: Long): String = when {
         bytes < 1024 -> "$bytes B"
