@@ -398,7 +398,7 @@ class MainActivity : ComponentActivity() {
                 return
             }
             val name = dialogName.trim()
-            if (name.isBlank() || name == "." || name == ".." || name.contains('/') || name.contains('\\\\')) {
+            if (name.isBlank() || name == "." || name == ".." || name.contains('/')) {
                 android.widget.Toast.makeText(this@MainActivity, "Nama tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
