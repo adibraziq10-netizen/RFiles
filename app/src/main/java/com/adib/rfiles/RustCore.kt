@@ -5,7 +5,6 @@ object RustCore {
 
     external fun listDirectory(path: String): String
     external fun scanTree(path: String, maxEntries: Int): String
-    external fun filterAndSort(entries: String, query: String): String
 
     external fun createDirectory(path: String): String
     external fun createFile(path: String): String

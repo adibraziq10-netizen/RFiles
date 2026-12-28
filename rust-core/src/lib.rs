@@ -5,43 +5,58 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-struct Row<'a> {
-    raw: &'a str,
-    kind: &'a str,
-    name: &'a str,
-    folded: String,
-    rank: u8,
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FileRecord {
+    name: String,
+    path: String,
+    is_directory: bool,
+    size: u64,
+    modified_ms: u64,
 }
 
-fn clean_field(value: &str) -> String {
-    value.replace(['\t', '\r', '\n'], " ")
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Listing {
+    entries: Vec<FileRecord>,
+    truncated: bool,
+    error: Option<String>,
 }
 
-fn file_row(path: &Path, metadata: &fs::Metadata) -> String {
-    let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("").to_owned();
-    let kind = if metadata.is_dir() { "0" } else { "1" };
-    let size = if metadata.is_file() { metadata.len() } else { 0 };
-    let modified = metadata.modified().ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+fn encode_listing(entries: Vec<FileRecord>, truncated: bool, error: Option<String>) -> String {
+    serde_json::to_string(&Listing { entries, truncated, error })
+        .unwrap_or_else(|_| r#"{"entries":[],"truncated":false,"error":"Unable to encode file listing"}"#.to_owned())
+}
+
+fn file_record(path: &Path, metadata: &fs::Metadata) -> FileRecord {
+    let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("").to_owned();
+    let modified_ms = metadata.modified().ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
         .unwrap_or(0);
-    format!("{}\t{}\t{}\t{}\t{}", kind, clean_field(&name), size, modified, clean_field(&path.to_string_lossy()))
+    FileRecord {
+        name,
+        path: path.to_string_lossy().into_owned(),
+        is_directory: metadata.is_dir() && !metadata.file_type().is_symlink(),
+        size: if metadata.is_file() { metadata.len() } else { 0 },
+        modified_ms,
+    }
 }
 
 fn list_directory(path: &str) -> String {
-    let dir = Path::new(path);
-    let Ok(entries) = fs::read_dir(dir) else { return String::new(); };
-    let mut rows: Vec<(bool, String, String)> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path).ok()?;
-            let row = file_row(&path, &metadata);
-            Some((metadata.is_dir(), entry.file_name().to_string_lossy().to_lowercase(), row))
-        })
-        .collect();
-    rows.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    rows.into_iter().map(|(_, _, row)| row).collect::<Vec<_>>().join("\n")
+    let directory = Path::new(path);
+    let iterator = match fs::read_dir(directory) {
+        Ok(iterator) => iterator,
+        Err(error) => return encode_listing(Vec::new(), false, Some(error.to_string())),
+    };
+    let mut rows = Vec::new();
+    for item in iterator {
+        let Ok(item) = item else { continue };
+        let path = item.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
+        rows.push(file_record(&path, &metadata));
+    }
+    rows.sort_unstable_by(|a, b| b.is_directory.cmp(&a.is_directory)
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    encode_listing(rows, false, None)
 }
 
 fn scan_tree(path: &str, max_entries: usize) -> String {
@@ -49,44 +64,37 @@ fn scan_tree(path: &str, max_entries: usize) -> String {
     let mut pending = vec![root];
     let mut visited = std::collections::HashSet::new();
     let mut rows = Vec::new();
+    let mut truncated = false;
+
     while let Some(folder) = pending.pop() {
-        if rows.len() >= max_entries { break; }
+        if rows.len() >= max_entries {
+            truncated = true;
+            break;
+        }
         let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
-        if !visited.insert(canonical) { continue; }
-        let Ok(entries) = fs::read_dir(&folder) else { continue; };
-        for entry in entries.filter_map(Result::ok) {
-            if rows.len() >= max_entries { break; }
-            let path = entry.path();
-            let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
-            // Do not recurse through symlinks: this prevents cycles and escaping the selected tree.
+        if !visited.insert(canonical) {
+            continue;
+        }
+        let Ok(iterator) = fs::read_dir(&folder) else { continue };
+        for item in iterator {
+            if rows.len() >= max_entries {
+                truncated = true;
+                break;
+            }
+            let Ok(item) = item else { continue };
+            let path = item.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
+            // Never recurse through symbolic links.
             if metadata.is_dir() && !metadata.file_type().is_symlink() {
                 pending.push(path.clone());
             }
-            rows.push(file_row(&path, &metadata));
+            rows.push(file_record(&path, &metadata));
+        }
+        if truncated {
+            break;
         }
     }
-    rows.join("\n")
-}
-
-fn filter_and_sort(input: &str, needle: &str) -> String {
-    let needle = needle.trim().to_lowercase();
-    let mut rows: Vec<Row<'_>> = input.lines().filter_map(|raw| {
-        let mut fields = raw.splitn(4, '\t');
-        let kind = fields.next()?;
-        let name = fields.next()?;
-        let folded = name.to_lowercase();
-        if !needle.is_empty() && !folded.contains(&needle) { return None; }
-        let rank = if needle.is_empty() || folded == needle { 0 }
-            else if folded.starts_with(&needle) { 1 }
-            else if folded.split(|ch: char| !ch.is_alphanumeric()).any(|word| word.starts_with(&needle)) { 2 }
-            else { 3 };
-        Some(Row { raw, kind, name, folded, rank })
-    }).collect();
-    rows.sort_unstable_by(|a, b| a.rank.cmp(&b.rank)
-        .then_with(|| a.kind.cmp(b.kind))
-        .then_with(|| a.folded.cmp(&b.folded))
-        .then_with(|| a.name.cmp(b.name)));
-    rows.into_iter().map(|row| row.raw).collect::<Vec<_>>().join("\n")
+    encode_listing(rows, truncated, None)
 }
 
 fn read_string(env: &mut JNIEnv, value: &JString) -> Option<String> {
@@ -95,15 +103,6 @@ fn read_string(env: &mut JNIEnv, value: &JString) -> Option<String> {
 
 fn to_jstring(env: &mut JNIEnv, value: String) -> jstring {
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_filterAndSort(
-    mut env: JNIEnv, _class: JClass, entries: JString, query: JString,
-) -> jstring {
-    let Some(input) = read_string(&mut env, &entries) else { return std::ptr::null_mut(); };
-    let Some(needle) = read_string(&mut env, &query) else { return std::ptr::null_mut(); };
-    to_jstring(&mut env, filter_and_sort(&input, &needle))
 }
 
 #[no_mangle]
@@ -158,18 +157,47 @@ fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination already exists"));
     }
     let metadata = fs::symlink_metadata(source)?;
-    if metadata.is_dir() && !metadata.file_type().is_symlink() {
-        fs::create_dir_all(destination)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            copy_recursive(&entry.path(), &destination.join(entry.file_name()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symbolic links are not copied",
+        ));
+    }
+
+    if metadata.is_dir() {
+        // create_dir is intentional: it atomically fails if another item appears here.
+        fs::create_dir(destination)?;
+        let result = (|| {
+            for entry in fs::read_dir(source)? {
+                let entry = entry?;
+                copy_recursive(&entry.path(), &destination.join(entry.file_name()))?;
+            }
+            fs::set_permissions(destination, metadata.permissions())?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(destination);
         }
-        fs::set_permissions(destination, metadata.permissions())?;
-        Ok(())
-    } else {
+        result
+    } else if metadata.is_file() {
         if let Some(parent) = destination.parent() { fs::create_dir_all(parent)?; }
-        fs::copy(source, destination)?;
-        Ok(())
+        let mut created_destination = false;
+        let result = (|| {
+            let mut input = fs::File::open(source)?;
+            let mut output = fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
+            created_destination = true;
+            std::io::copy(&mut input, &mut output)?;
+            Ok(())
+        })();
+        if result.is_err() && created_destination {
+            let _ = fs::remove_file(destination);
+        }
+        result
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "unsupported filesystem entry type",
+        ))
     }
 }
 
@@ -284,7 +312,7 @@ pub extern "system" fn Java_com_adib_rfiles_RustCore_movePath(mut env: JNIEnv, _
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_path, create_directory, create_file, delete_path, filter_and_sort, list_directory, move_path, read_text, rename_path, scan_tree, write_text};
+    use super::{copy_path, create_directory, create_file, delete_path, list_directory, move_path, read_text, rename_path, scan_tree, write_text};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -294,31 +322,6 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         path
     }
-
-    #[test]
-    fn filters_case_insensitively_and_ranks_exact_match_first() {
-        let input = "0\tDocuments\t0\t0\n1\tdocument.txt\t1\t12\n1\tmy_document.txt\t2\t12\n1\tDOCUMENT\t3\t12";
-        let output = filter_and_sort(input, "DOCUMENT");
-        let lines: Vec<&str> = output.lines().collect();
-        assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0], "1\tDOCUMENT\t3\t12");
-    }
-
-    #[test]
-    fn empty_query_keeps_all_rows_and_sorts_directories_first() {
-        let input = "1\tz.txt\t0\t1\n0\tFolder\t1\t0\n1\ta.txt\t2\t1";
-        let output = filter_and_sort(input, "");
-        let lines: Vec<&str> = output.lines().collect();
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0], "0\tFolder\t1\t0");
-        assert_eq!(lines[1], "1\ta.txt\t2\t1");
-    }
-
-    #[test]
-    fn no_match_returns_empty_output() { assert!(filter_and_sort("1\tphoto.jpg\t0\t1", "video").is_empty()); }
-
-    #[test]
-    fn malformed_rows_are_ignored() { assert!(filter_and_sort("malformed\n\t\n", "x").is_empty()); }
 
     #[test]
     fn lists_files_and_scans_nested_directories() {
@@ -333,6 +336,45 @@ mod tests {
         assert!(scanned.contains("hello.txt"));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn json_listing_preserves_tabs_and_newlines_in_file_names() {
+        let root = temp_dir();
+        let unusual_name = "line\nbreak\tname.txt";
+        fs::write(root.join(unusual_name), b"content").unwrap();
+        let raw = list_directory(root.to_str().unwrap());
+        let listing: super::Listing = serde_json::from_str(&raw).unwrap();
+        assert!(listing.entries.iter().any(|entry| entry.name == unusual_name));
+        assert!(listing.entries.iter().any(|entry| entry.path.ends_with(unusual_name)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn listing_reports_directory_errors_instead_of_looking_empty() {
+        let root = temp_dir().join("missing");
+        let raw = list_directory(root.to_str().unwrap());
+        let listing: super::Listing = serde_json::from_str(&raw).unwrap();
+        assert!(listing.entries.is_empty());
+        assert!(listing.error.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recursive_copy_rejects_nested_symlinks_without_leaving_partial_output() {
+        use std::os::unix::fs::symlink;
+        let root = temp_dir();
+        let outside = temp_dir();
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&source).unwrap();
+        fs::write(outside.join("secret.txt"), b"outside").unwrap();
+        symlink(outside.join("secret.txt"), source.join("linked.txt")).unwrap();
+        let result = copy_path(source.to_str().unwrap(), destination.to_str().unwrap());
+        assert!(result.starts_with("ERROR:"));
+        assert!(!destination.exists());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
     #[test]
     fn creates_edits_renames_copies_moves_and_deletes_files() {
         let root = temp_dir();

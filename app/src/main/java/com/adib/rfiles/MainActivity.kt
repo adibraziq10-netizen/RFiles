@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import java.io.File
+import org.json.JSONObject
+import java.util.Locale
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -48,24 +50,29 @@ import java.util.zip.ZipOutputStream
 
 data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) {
     val key: String get() = file?.absolutePath ?: uri.toString()
-    val foldedName: String = name.lowercase()
+    val foldedName: String = name.lowercase(Locale.ROOT)
 }
 
-/** Decode the stable tab-separated records emitted by the Rust filesystem engine. */
-private fun decodeRustEntries(raw: String): List<FileEntry> = raw.lineSequence()
-    .filter { it.isNotBlank() }
-    .mapNotNull { line ->
-        val fields = line.split('\t', limit = 5)
-        if (fields.size < 5) return@mapNotNull null
-        val path = fields[4]
-        FileEntry(
-            name = fields[1],
-            file = File(path),
-            isDirectory = fields[0] == "0",
-            size = fields[2].toLongOrNull() ?: -1L
-        )
+/** Decode the structured listing emitted by the Rust filesystem engine. */
+private fun decodeRustEntries(raw: String): List<FileEntry> {
+    val response = JSONObject(raw)
+    val error = response.optString("error").takeIf { it.isNotBlank() }
+    if (error != null) throw IllegalStateException(error)
+    val items = response.optJSONArray("entries") ?: return emptyList()
+    return buildList(items.length()) {
+        for (index in 0 until items.length()) {
+            val item = items.getJSONObject(index)
+            add(
+                FileEntry(
+                    name = item.getString("name"),
+                    file = File(item.getString("path")),
+                    isDirectory = item.getBoolean("is_directory"),
+                    size = item.optLong("size", -1L)
+                )
+            )
+        }
     }
-    .toList()
+}
 
 class MainActivity : ComponentActivity() {
     private suspend fun scanFileTree(start: File, maxEntries: Int = 50000): List<FileEntry> =
@@ -513,39 +520,36 @@ class MainActivity : ComponentActivity() {
             }
 
             val displayedCandidates = candidates.filter { showHiddenFiles || !it.name.startsWith(".") }
-            val packed = displayedCandidates.mapIndexed { index, entry ->
-                "${if (entry.isDirectory) "0" else "1"}\t${entry.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t$index\t${entry.size}"
-            }.joinToString("\n")
-            val sortedText = withContext(Dispatchers.Default) {
-                runCatching { RustCore.filterAndSort(packed, term) }
-                    .getOrElse {
-                        displayedCandidates.mapIndexedNotNull { index, entry ->
-                            if (term.isBlank() || entry.name.contains(term, ignoreCase = true)) index to entry else null
-                        }.sortedWith(compareByDescending<Pair<Int, FileEntry>> { it.second.isDirectory }
-                            .thenBy { it.second.foldedName })
-                            .joinToString("\n") { (index, entry) ->
-                                "${if (entry.isDirectory) "0" else "1"}\t${entry.name}\t$index\t${entry.size}"
-                            }
-                    }
+            val foldedTerm = term.lowercase(Locale.ROOT)
+            val selectedComparator: Comparator<FileEntry> = when (sortMode) {
+                "name_desc" -> compareByDescending<FileEntry> { it.foldedName }
+                "size_desc" -> compareByDescending<FileEntry> { it.size }.thenBy { it.foldedName }
+                "type" -> compareBy<FileEntry> {
+                    it.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                }.thenBy { it.foldedName }
+                else -> compareBy<FileEntry> { it.foldedName }
             }
-            visibleEntries = sortedText.lineSequence()
-                .filter { it.isNotBlank() }
-                .mapNotNull { line ->
-                    val candidateIndex = line.split('\t', limit = 4).getOrNull(2)?.toIntOrNull()
-                    candidateIndex?.let { displayedCandidates.getOrNull(it) }
+            val relevanceComparator = compareBy<FileEntry> { entry ->
+                when {
+                    foldedTerm.isBlank() -> 0
+                    entry.foldedName == foldedTerm -> 0
+                    entry.foldedName.startsWith(foldedTerm) -> 1
+                    entry.foldedName.split(Regex("[^\\p{L}\\p{N}]+"))
+                        .any { word -> word.startsWith(foldedTerm) } -> 2
+                    else -> 3
                 }
-                .distinctBy { it.key }
-                .sortedWith(
-                    compareByDescending<FileEntry> { it.isDirectory }.then(
-                        when (sortMode) {
-                            "name_desc" -> compareByDescending<FileEntry> { it.foldedName }
-                            "size_desc" -> compareByDescending<FileEntry> { it.size }
-                            "type" -> compareBy<FileEntry> { it.name.substringAfterLast('.', "").lowercase() }.thenBy { it.foldedName }
-                            else -> compareBy<FileEntry> { it.foldedName }
-                        }
+            }
+            visibleEntries = withContext(Dispatchers.Default) {
+                displayedCandidates.asSequence()
+                    .filter { foldedTerm.isBlank() || it.foldedName.contains(foldedTerm) }
+                    .sortedWith(
+                        relevanceComparator
+                            .thenByDescending { it.isDirectory }
+                            .then(selectedComparator)
                     )
-                )
-                .toList()
+                    .distinctBy { it.key }
+                    .toList()
+            }
             searching = query != debouncedQuery
         }
 
