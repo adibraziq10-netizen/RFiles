@@ -54,7 +54,8 @@ class MainActivity : ComponentActivity() {
                 val folder = pending.removeLast()
                 // Avoid canonicalPath I/O for every directory; absolute paths are enough
                 // to prevent ordinary repeated traversal without slowing the scan.
-                if (!visited.add(folder.absolutePath)) continue
+                val canonicalPath = runCatching { folder.canonicalPath }.getOrDefault(folder.absolutePath)
+                if (!visited.add(canonicalPath)) continue
                 val children = runCatching { folder.listFiles() }.getOrNull() ?: continue
                 for (child in children) {
                     currentCoroutineContext().ensureActive()
@@ -304,7 +305,7 @@ class MainActivity : ComponentActivity() {
                 val folder = currentFile!!
                 val cacheKey = folder.absolutePath
                 fileSearchIndex[cacheKey] ?: scanFileTree(folder).also {
-                    fileSearchIndex = mapOf(cacheKey to it)
+                    fileSearchIndex = (fileSearchIndex + (cacheKey to it)).entries.toList().takeLast(4).associate { it.toPair() }
                 }
             } else {
                 withContext(Dispatchers.IO) {
