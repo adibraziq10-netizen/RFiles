@@ -1,6 +1,5 @@
 package com.adib.rfiles
 
-import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.content.ActivityNotFoundException
@@ -20,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -251,8 +251,8 @@ class MainActivity : ComponentActivity() {
     private fun RFilesApp() {
         var treeUri by remember { mutableStateOf<Uri?>(null) }
         var currentUri by remember { mutableStateOf<Uri?>(null) }
-        var currentFile by remember { mutableStateOf<File?>(if (hasAllFilesAccess()) Environment.getExternalStorageDirectory() else null) }
-        var filePathStack by remember { mutableStateOf(if (hasAllFilesAccess()) listOf(Environment.getExternalStorageDirectory()) else emptyList()) }
+        var currentFile by remember { mutableStateOf<File?>(null) }
+        var filePathStack by remember { mutableStateOf(emptyList<File>()) }
         var pathStack by remember { mutableStateOf(listOf<Uri>()) }
         var entries by remember { mutableStateOf(listOf<FileEntry>()) }
         var visibleEntries by remember { mutableStateOf(listOf<FileEntry>()) }
@@ -266,11 +266,6 @@ class MainActivity : ComponentActivity() {
         var loading by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess()) }
-        var notificationGranted by remember {
-            mutableStateOf(Build.VERSION.SDK_INT < 33 ||
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
-        }
-
         var showPermissionDialog by remember { mutableStateOf(false) }
         var folderLoadJob by remember { mutableStateOf<Job?>(null) }
         var actionTarget by remember { mutableStateOf<FileEntry?>(null) }
@@ -288,26 +283,11 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.StartActivityForResult()
         ) {
             allFilesGranted = hasAllFilesAccess()
-            if (allFilesGranted) {
-                val root = Environment.getExternalStorageDirectory()
-                currentFile = root
-                filePathStack = listOf(root)
-                currentUri = null
-                treeUri = null
-                pathStack = emptyList()
-                query = ""
-                debouncedQuery = ""
-            } else {
+            if (!allFilesGranted && currentUri == null) {
                 currentFile = null
                 filePathStack = emptyList()
             }
         }
-        val notificationPermission = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            notificationGranted = granted
-        }
-
         fun openAllFilesSettings() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val intent = Intent(
@@ -322,12 +302,24 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun requestNotifications() {
-            if (Build.VERSION.SDK_INT >= 33) {
-                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                notificationGranted = true
+        fun openStandardFolder(relativePath: String) {
+            if (!allFilesGranted) {
+                openAllFilesSettings()
+                return
             }
+            val root = Environment.getExternalStorageDirectory()
+            val folder = root.resolve(relativePath)
+            if (!folder.isDirectory) {
+                android.widget.Toast.makeText(this@MainActivity, "Folder belum tersedia.", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            query = ""
+            debouncedQuery = ""
+            currentUri = null
+            treeUri = null
+            pathStack = emptyList()
+            currentFile = folder
+            filePathStack = if (folder == root) listOf(root) else listOf(root, folder)
         }
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -410,15 +402,6 @@ class MainActivity : ComponentActivity() {
                         .onFailure { error = it.localizedMessage ?: "Tidak dapat membaca folder ini" }
                     loading = false
                 }
-            }
-        }
-
-        // If broad storage access is already granted, never leave the user on the welcome screen.
-        LaunchedEffect(allFilesGranted) {
-            if (allFilesGranted && currentFile == null && currentUri == null) {
-                val root = Environment.getExternalStorageDirectory()
-                currentFile = root
-                filePathStack = listOf(root)
             }
         }
 
@@ -704,157 +687,211 @@ class MainActivity : ComponentActivity() {
             actionTarget = null
         }
 
-        MaterialTheme(
-            colorScheme = darkColorScheme(
+        val colorScheme = if (isSystemInDarkTheme()) {
+            darkColorScheme(
                 primary = androidx.compose.ui.graphics.Color(0xFFB7C8FF),
+                onPrimary = androidx.compose.ui.graphics.Color(0xFF243A68),
                 secondary = androidx.compose.ui.graphics.Color(0xFFB8D8D0),
                 background = androidx.compose.ui.graphics.Color(0xFF0B0F14),
+                onBackground = androidx.compose.ui.graphics.Color(0xFFE4E8F0),
                 surface = androidx.compose.ui.graphics.Color(0xFF151B23),
+                onSurface = androidx.compose.ui.graphics.Color(0xFFE4E8F0),
                 surfaceVariant = androidx.compose.ui.graphics.Color(0xFF202936)
             )
-        ) {
+        } else {
+            lightColorScheme(
+                primary = androidx.compose.ui.graphics.Color(0xFF405B91),
+                onPrimary = androidx.compose.ui.graphics.Color.White,
+                secondary = androidx.compose.ui.graphics.Color(0xFF536B67),
+                background = androidx.compose.ui.graphics.Color(0xFFF6F7FB),
+                onBackground = androidx.compose.ui.graphics.Color(0xFF1A1C20),
+                surface = androidx.compose.ui.graphics.Color(0xFFFFFFFF),
+                onSurface = androidx.compose.ui.graphics.Color(0xFF1A1C20),
+                surfaceVariant = androidx.compose.ui.graphics.Color(0xFFE8ECF5)
+            )
+        }
+        MaterialTheme(colorScheme = colorScheme) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 20.dp),
+                        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp),
                             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.FolderCopy, null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(25.dp))
+                                Icon(Icons.Default.FolderCopy, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(25.dp))
                             }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("RFiles", style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold)
-                            Text(if (currentUri == null && currentFile == null) "Ruang untuk semua file kamu" else "Penyimpanan perangkat",
+                            Text("RFiles", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (currentFile == null && currentUri == null) "Pengelola file Android" else "Jelajahi penyimpanan",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         IconButton(onClick = { showPermissionDialog = true }) {
                             Icon(Icons.Default.Settings, "Pengaturan izin")
                         }
-                        IconButton(
-                            enabled = clipboardEntry != null && (currentFile != null || currentUri != null),
-                            onClick = { pasteClipboard() }
-                        ) { Icon(Icons.Default.ContentPaste, "Tempel") }
-                        Box {
-                            IconButton(onClick = { createMenuExpanded = true }) {
-                                Icon(Icons.Default.Add, "Buat file atau folder")
-                            }
-                            DropdownMenu(
-                                expanded = createMenuExpanded,
-                                onDismissRequest = { createMenuExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Folder baru") },
-                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
-                                    onClick = {
-                                        createMenuExpanded = false
-                                        dialogName = ""
-                                        dialogMode = "create_folder"
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("File teks baru") },
-                                    leadingIcon = { Icon(Icons.Default.NoteAdd, null) },
-                                    onClick = {
-                                        createMenuExpanded = false
-                                        dialogName = ""
-                                        dialogMode = "create_file"
-                                    }
-                                )
-                            }
-                        }
-                        IconButton(onClick = { picker.launch(null) }) {
-                            Icon(Icons.Default.FolderOpen, "Pilih folder")
-                        }
+                    }
+                    if (currentFile != null || currentUri != null) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Cari file dan folder") },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Default.Close, "Hapus pencarian")
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                                focusedContainerColor = MaterialTheme.colorScheme.surface
+                            )
+                        )
+                        Spacer(Modifier.height(14.dp))
                     }
 
-                    OutlinedTextField(
-                        value = query, onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Cari file dan folder") },
-                        leadingIcon = { Icon(Icons.Default.Search, null) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Default.Close, "Hapus pencarian")
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                            focusedContainerColor = MaterialTheme.colorScheme.surface
-                        )
-                    )
-                    Spacer(Modifier.height(20.dp))
-
-                    if (!allFilesGranted && currentUri == null && currentFile == null) {
+if (currentUri == null && currentFile == null) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 28.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 28.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             item {
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(26.dp),
+                                    shape = RoundedCornerShape(28.dp),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                                 ) {
-                                    Column(Modifier.padding(20.dp)) {
+                                    Column(Modifier.padding(22.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
-                                                Text("FILE MANAGER", color = MaterialTheme.colorScheme.primary,
+                                                Text("RFILES  •  FILE MANAGER", color = MaterialTheme.colorScheme.primary,
                                                     style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                                 Spacer(Modifier.height(8.dp))
-                                                Text("Semua file.\nSatu tempat.", style = MaterialTheme.typography.headlineMedium,
-                                                    fontWeight = FontWeight.Bold)
+                                                Text("Semua file,\nsatu kendali.", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                                             }
-                                            Icon(Icons.Default.FolderSpecial, null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(62.dp))
+                                            Surface(Modifier.size(64.dp), shape = RoundedCornerShape(22.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(Icons.Default.FolderSpecial, null, tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(36.dp))
+                                                }
+                                            }
                                         }
-                                        Spacer(Modifier.height(18.dp))
+                                        Spacer(Modifier.height(14.dp))
                                         Text(
-                                            if (allFilesGranted) "Akses penyimpanan sudah aktif."
-                                            else "Hubungkan penyimpanan untuk mulai menjelajahi file.",
+                                            if (allFilesGranted) "Penyimpanan siap dijelajahi. Pilih lokasi atau kategori di bawah."
+                                            else "Kelola file di perangkat, atau pilih folder tertentu tanpa memberikan akses luas.",
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             style = MaterialTheme.typography.bodyMedium
                                         )
-                                        Spacer(Modifier.height(16.dp))
+                                        Spacer(Modifier.height(18.dp))
                                         Button(
-                                            onClick = { if (allFilesGranted) { val root = Environment.getExternalStorageDirectory(); currentFile = root; filePathStack = listOf(root) } else openAllFilesSettings() },
+                                            onClick = {
+                                                if (allFilesGranted) {
+                                                    val root = Environment.getExternalStorageDirectory()
+                                                    currentFile = root
+                                                    filePathStack = listOf(root)
+                                                } else openAllFilesSettings()
+                                            },
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(15.dp),
+                                            shape = RoundedCornerShape(16.dp),
                                             contentPadding = PaddingValues(vertical = 14.dp)
                                         ) {
                                             Icon(Icons.Default.FolderOpen, null)
                                             Spacer(Modifier.width(9.dp))
-                                            Text(if (allFilesGranted) "Jelajahi folder" else "Aktifkan akses file")
+                                            Text(if (allFilesGranted) "Jelajahi penyimpanan" else "Aktifkan akses file")
                                         }
                                         if (!allFilesGranted) {
-                                            TextButton(onClick = { picker.launch(null) },
-                                                modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                                                Text("Pilih folder secara manual")
+                                            TextButton(onClick = { picker.launch(null) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                                                Text("Pilih folder tertentu saja")
                                             }
                                         }
                                     }
                                 }
                             }
-                            item {
-                                Text("Akses cepat", style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    QuickAccessCard("Pilih folder", "Jelajahi lokasi", Icons.Default.FolderOpen,
-                                        Modifier.weight(1f)) { picker.launch(null) }
-                                    QuickAccessCard("Penyimpanan", "Jelajahi folder", Icons.Default.FolderOpen,
-                                        Modifier.weight(1f)) { if (allFilesGranted) { val root = Environment.getExternalStorageDirectory(); currentFile = root; filePathStack = listOf(root) } else picker.launch(null) }
+                            if (allFilesGranted) {
+                                item {
+                                    val root = Environment.getExternalStorageDirectory()
+                                    val total = root.totalSpace
+                                    val free = root.usableSpace
+                                    val used = (total - free).coerceAtLeast(0L)
+                                    val progress = if (total > 0L) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(22.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                    ) {
+                                        Column(Modifier.padding(18.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text("Penyimpanan internal", fontWeight = FontWeight.SemiBold)
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text("${formatSize(used)} digunakan dari ${formatSize(total)}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Icon(Icons.Default.Storage, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                                            }
+                                            Spacer(Modifier.height(14.dp))
+                                            LinearProgressIndicator(
+                                                progress = progress,
+                                                modifier = Modifier.fillMaxWidth().height(7.dp),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                item { Text("Akses cepat", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        QuickAccessCard("Unduhan", "File yang diunduh", Icons.Default.Download, Modifier.weight(1f)) {
+                                            openStandardFolder(Environment.DIRECTORY_DOWNLOADS)
+                                        }
+                                        QuickAccessCard("Dokumen", "File dokumen", Icons.Default.Description, Modifier.weight(1f)) {
+                                            openStandardFolder(Environment.DIRECTORY_DOCUMENTS)
+                                        }
+                                    }
+                                }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        QuickAccessCard("Gambar", "Foto dan gambar", Icons.Default.Image, Modifier.weight(1f)) {
+                                            openStandardFolder(Environment.DIRECTORY_PICTURES)
+                                        }
+                                        QuickAccessCard("Video", "Koleksi video", Icons.Default.Movie, Modifier.weight(1f)) {
+                                            openStandardFolder(Environment.DIRECTORY_MOVIES)
+                                        }
+                                    }
+                                }
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        QuickAccessCard("Musik", "File audio", Icons.Default.MusicNote, Modifier.weight(1f)) {
+                                            openStandardFolder(Environment.DIRECTORY_MUSIC)
+                                        }
+                                        QuickAccessCard("Kamera", "Foto kamera", Icons.Default.PhotoCamera, Modifier.weight(1f)) {
+                                            openStandardFolder(Environment.DIRECTORY_DCIM)
+                                        }
+                                    }
+                                }
+                            } else {
+                                item {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        QuickAccessCard("Pilih folder", "Akses manual", Icons.Default.FolderOpen, Modifier.weight(1f)) {
+                                            picker.launch(null)
+                                        }
+                                        QuickAccessCard("Izin aplikasi", "Kelola akses", Icons.Default.Settings, Modifier.weight(1f)) {
+                                            showPermissionDialog = true
+                                        }
+                                    }
                                 }
                             }
                             item {
@@ -864,12 +901,11 @@ class MainActivity : ComponentActivity() {
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                                 ) {
                                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.TipsAndUpdates, null,
-                                            tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.Default.TipsAndUpdates, null, tint = MaterialTheme.colorScheme.primary)
                                         Spacer(Modifier.width(12.dp))
                                         Column {
-                                            Text("Tips", fontWeight = FontWeight.SemiBold)
-                                            Text("Pencarian menelusuri subfolder dan file di lokasi yang dibuka.",
+                                            Text("Pencarian cepat", fontWeight = FontWeight.SemiBold)
+                                            Text("Saat membuka folder, pencarian dapat menelusuri isi subfolder di lokasi tersebut.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
@@ -877,7 +913,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    } else {
+                        } else {
+                        val currentFolderTitle = currentFile?.name?.takeIf { it.isNotBlank() }
+                            ?: currentUri?.let { runCatching { DocumentsContract.getDocumentId(it).substringAfterLast(':') }.getOrNull() }
+                            ?: "Folder terpilih"
                         Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = {
@@ -898,11 +937,45 @@ class MainActivity : ComponentActivity() {
                                 else { currentUri = null; treeUri = null; pathStack = emptyList() }
                             }) { Icon(Icons.Default.ArrowBack, "Kembali") }
                             Column(Modifier.weight(1f)) {
-                                Text(if (selectedKeys.isEmpty()) "Jelajahi file" else "${selectedKeys.size} dipilih", style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold)
+                                Text(if (selectedKeys.isEmpty()) currentFolderTitle else "${selectedKeys.size} dipilih", style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1)
                                 Text(if (searching) "Sedang mencari…" else "${visibleEntries.size} item",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (clipboardEntry != null) {
+                                IconButton(onClick = { pasteClipboard() }) {
+                                    Icon(Icons.Default.ContentPaste, "Tempel")
+                                }
+                            }
+                            Box {
+                                IconButton(onClick = { createMenuExpanded = true }) {
+                                    Icon(Icons.Default.Add, "Buat file atau folder")
+                                }
+                                DropdownMenu(
+                                    expanded = createMenuExpanded,
+                                    onDismissRequest = { createMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Folder baru") },
+                                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
+                                        onClick = {
+                                            createMenuExpanded = false
+                                            dialogName = ""
+                                            dialogMode = "create_folder"
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("File teks baru") },
+                                        leadingIcon = { Icon(Icons.Default.NoteAdd, null) },
+                                        onClick = {
+                                            createMenuExpanded = false
+                                            dialogName = ""
+                                            dialogMode = "create_file"
+                                        }
+                                    )
+                                }
                             }
                             Box {
                                 IconButton(onClick = { viewOptionsExpanded = true }) {
@@ -1009,10 +1082,13 @@ class MainActivity : ComponentActivity() {
                                                 when {
                                                     file.key in selectedKeys -> Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
                                                     isImageFile(file) -> FileThumbnail(file)
-                                                    else -> Icon(if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
-                                                        null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
+                                                    else -> Icon(
+                                                        fileIcon(file),
+                                                        null,
+                                                        tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
                                                         else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(23.dp))
+                                                        modifier = Modifier.size(23.dp)
+                                                    )
                                                 }
                                             }
                                         }
@@ -1238,18 +1314,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (!allFilesGranted) TextButton(onClick = { openAllFilesSettings() }) { Text("Aktifkan") }
                             }
-                            HorizontalDivider()
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Notifications, null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("Notifikasi", fontWeight = FontWeight.SemiBold)
-                                    Text(if (notificationGranted) "Sudah diizinkan" else "Opsional",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (!notificationGranted) TextButton(onClick = { requestNotifications() }) { Text("Izinkan") }
-                            }
+
                         }
                     },
                     confirmButton = {
@@ -1258,6 +1323,18 @@ class MainActivity : ComponentActivity() {
                     shape = RoundedCornerShape(24.dp)
                 )
             }
+        }
+    }
+
+    private fun fileIcon(entry: FileEntry): androidx.compose.ui.graphics.vector.ImageVector {
+        if (entry.isDirectory) return Icons.Default.Folder
+        return when (entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+            "pdf" -> Icons.Default.PictureAsPdf
+            "zip", "rar", "7z", "tar", "gz" -> Icons.Default.FolderZip
+            "mp3", "m4a", "aac", "wav", "flac", "ogg" -> Icons.Default.MusicNote
+            "mp4", "mkv", "mov", "webm", "avi" -> Icons.Default.Movie
+            "txt", "md", "log", "csv" -> Icons.Default.Description
+            else -> Icons.Default.InsertDriveFile
         }
     }
 
