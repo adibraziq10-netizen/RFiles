@@ -146,6 +146,9 @@ class MainActivity : ComponentActivity() {
                 filePathStack = listOf(root)
                 currentUri = null
                 treeUri = null
+                pathStack = emptyList()
+                query = ""
+                debouncedQuery = ""
             } else {
                 currentFile = null
                 filePathStack = emptyList()
