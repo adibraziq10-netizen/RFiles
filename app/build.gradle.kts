@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val rfilesVersionCode = providers.gradleProperty("RFILES_VERSION_CODE")
+    .orElse("1")
+    .get()
+    .toInt()
+
 android {
     namespace = "com.adib.rfiles"
     compileSdk = 35
@@ -12,8 +17,17 @@ android {
         applicationId = "com.adib.rfiles"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = rfilesVersionCode
+        versionName = "0.1.$rfilesVersionCode"
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = System.getenv("RFILES_KEYSTORE_PATH")?.let(::file)
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        }
     }
 
     buildFeatures { compose = true }
@@ -27,8 +41,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Internal test signing only. A new CI runner may generate a different debug key.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
