@@ -61,6 +61,9 @@ fn list_directory(path: &str) -> String {
 
 fn scan_tree(path: &str, max_entries: usize) -> String {
     let root = PathBuf::from(path);
+    if let Err(error) = fs::read_dir(&root) {
+        return encode_listing(Vec::new(), false, Some(error.to_string()));
+    }
     let mut pending = vec![root];
     let mut visited = std::collections::HashSet::new();
     let mut rows = Vec::new();
@@ -123,6 +126,10 @@ pub extern "system" fn Java_com_adib_rfiles_RustCore_scanTree(
 }
 
 
+fn path_entry_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
 fn validate_transfer_paths(source: &Path, destination: &Path) -> std::io::Result<()> {
     let source_metadata = fs::symlink_metadata(source)?;
     if source_metadata.file_type().is_symlink() {
@@ -131,7 +138,7 @@ fn validate_transfer_paths(source: &Path, destination: &Path) -> std::io::Result
             "symbolic links are not copied or moved",
         ));
     }
-    if destination.exists() {
+    if path_entry_exists(destination) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "destination already exists",
@@ -153,7 +160,7 @@ fn validate_transfer_paths(source: &Path, destination: &Path) -> std::io::Result
 }
 
 fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
-    if destination.exists() {
+    if path_entry_exists(destination) {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination already exists"));
     }
     let metadata = fs::symlink_metadata(source)?;
@@ -225,7 +232,7 @@ fn write_text(path: &str, content: &str) -> String {
 }
 fn rename_path(source: &str, destination: &str) -> String {
     let destination = Path::new(destination);
-    if destination.exists() {
+    if path_entry_exists(destination) {
         return "ERROR:destination already exists".to_owned();
     }
     operation_result(fs::rename(Path::new(source), destination))
@@ -373,6 +380,43 @@ mod tests {
         assert!(!destination.exists());
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn scan_tree_reports_when_result_limit_is_reached() {
+        let root = temp_dir();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.join(name), b"x").unwrap();
+        }
+        let raw = scan_tree(root.to_str().unwrap(), 2);
+        let listing: super::Listing = serde_json::from_str(&raw).unwrap();
+        assert_eq!(listing.entries.len(), 2);
+        assert!(listing.truncated);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_tree_reports_missing_root_as_an_error() {
+        let root = temp_dir().join("does-not-exist");
+        let raw = scan_tree(root.to_str().unwrap(), 10);
+        let listing: super::Listing = serde_json::from_str(&raw).unwrap();
+        assert!(listing.entries.is_empty());
+        assert!(listing.error.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_does_not_replace_a_dangling_destination_symlink() {
+        use std::os::unix::fs::symlink;
+        let root = temp_dir();
+        let source = root.join("source.txt");
+        let destination = root.join("destination.txt");
+        fs::write(&source, b"safe").unwrap();
+        symlink(root.join("missing-target"), &destination).unwrap();
+        let result = copy_path(source.to_str().unwrap(), destination.to_str().unwrap());
+        assert!(result.starts_with("ERROR:"));
+        assert!(fs::symlink_metadata(&destination).unwrap().file_type().is_symlink());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

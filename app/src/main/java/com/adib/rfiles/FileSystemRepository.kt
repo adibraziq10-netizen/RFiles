@@ -6,11 +6,23 @@ import org.json.JSONObject
  * Owns the boundary between Android presentation code and the Rust filesystem engine.
  * Android SAF operations stay in Kotlin because they must go through ContentResolver.
  */
-object FileSystemRepository {
-    fun listDirectory(path: String): List<FileEntry> = decodeListing(RustCore.listDirectory(path))
+data class TreeScanResult(
+    val entries: List<FileEntry>,
+    val truncated: Boolean
+)
 
-    fun scanTree(path: String, maxEntries: Int = 50_000): List<FileEntry> =
-        decodeListing(RustCore.scanTree(path, maxEntries))
+private data class DecodedListing(
+    val entries: List<FileEntry>,
+    val truncated: Boolean
+)
+
+object FileSystemRepository {
+    fun listDirectory(path: String): List<FileEntry> = decodeListing(RustCore.listDirectory(path)).entries
+
+    fun scanTree(path: String, maxEntries: Int = 50_000): TreeScanResult {
+        val result = decodeListing(RustCore.scanTree(path, maxEntries))
+        return TreeScanResult(result.entries, result.truncated)
+    }
 
     fun createDirectory(path: String): String = RustCore.createDirectory(path)
     fun createFile(path: String): String = RustCore.createFile(path)
@@ -21,12 +33,12 @@ object FileSystemRepository {
     fun copyPath(source: String, destination: String): String = RustCore.copyPath(source, destination)
     fun movePath(source: String, destination: String): String = RustCore.movePath(source, destination)
 
-    private fun decodeListing(raw: String): List<FileEntry> {
+    private fun decodeListing(raw: String): DecodedListing {
         val response = JSONObject(raw)
         val error = response.optString("error").takeIf { it.isNotBlank() }
         if (error != null) throw IllegalStateException(error)
-        val items = response.optJSONArray("entries") ?: return emptyList()
-        return buildList(items.length()) {
+        val items = response.optJSONArray("entries")
+        val entries = if (items == null) emptyList() else buildList(items.length()) {
             for (index in 0 until items.length()) {
                 val item = items.getJSONObject(index)
                 add(
@@ -40,5 +52,6 @@ object FileSystemRepository {
                 )
             }
         }
+        return DecodedListing(entries, response.optBoolean("truncated", false))
     }
 }

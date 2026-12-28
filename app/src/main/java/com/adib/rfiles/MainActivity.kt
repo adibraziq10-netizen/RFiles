@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
             (value.byteCount / 1024).coerceAtLeast(1)
     }
 
-    private suspend fun scanFileTree(start: File, maxEntries: Int = 50000): List<FileEntry> =
+    private suspend fun scanFileTree(start: File, maxEntries: Int = 50_000): TreeScanResult =
         withContext(Dispatchers.IO) {
             FileSystemRepository.scanTree(start.absolutePath, maxEntries)
         }
@@ -133,7 +133,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun FileThumbnail(entry: FileEntry) {
-        val cacheKey = remember(entry.key, entry.size) {
+        val cacheKey = remember(entry.key, entry.size, entry.modifiedMs) {
             val file = entry.file
             if (file != null) "${entry.key}:${file.lastModified()}:${file.length()}"
             else "${entry.key}:${entry.size}"
@@ -186,23 +186,28 @@ class MainActivity : ComponentActivity() {
         try {
             ZipOutputStream(destination.outputStream().buffered()).use { zip ->
                 var entryCount = 0
+                val sourceRoot = source.canonicalFile
+                val archiveRoot = if (sourceRoot.isDirectory) sourceRoot else sourceRoot.parentFile ?: sourceRoot
                 fun addFile(file: File) {
                     require(++entryCount <= 10000) { "Terlalu banyak item untuk dikompres." }
                     require(!Files.isSymbolicLink(file.toPath())) { "Arsip tidak mengikuti symbolic link." }
-                    val relative = file.relativeTo(source.parentFile ?: source).invariantSeparatorsPath
-                    if (file.isDirectory) {
-                        val directoryName = if (relative.endsWith("/")) relative else "$relative/"
-                        zip.putNextEntry(ZipEntry(directoryName))
-                        zip.closeEntry()
-                        val children = file.listFiles() ?: error("Tidak dapat membaca isi folder ${file.name}.")
-                        children.sortedBy { it.name.lowercase() }.forEach(::addFile)
+                    val canonicalFile = file.canonicalFile
+                    val relative = canonicalFile.relativeTo(archiveRoot).invariantSeparatorsPath
+                    if (canonicalFile.isDirectory) {
+                        if (relative.isNotEmpty()) {
+                            zip.putNextEntry(ZipEntry("$relative/"))
+                            zip.closeEntry()
+                        }
+                        val children = canonicalFile.listFiles() ?: error("Tidak dapat membaca isi folder ${canonicalFile.name}.")
+                        children.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach(::addFile)
                     } else {
+                        require(relative.isNotEmpty()) { "Nama file arsip tidak valid." }
                         zip.putNextEntry(ZipEntry(relative))
-                        file.inputStream().buffered().use { it.copyTo(zip) }
+                        canonicalFile.inputStream().buffered().use { it.copyTo(zip) }
                         zip.closeEntry()
                     }
                 }
-                addFile(source)
+                addFile(sourceRoot)
             }
         } catch (error: Exception) {
             destination.delete()
@@ -250,11 +255,22 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun RFilesApp() {
-        var treeUri by remember { mutableStateOf<Uri?>(null) }
-        var currentUri by remember { mutableStateOf<Uri?>(null) }
+        val storagePreferences = remember { getSharedPreferences("rfiles_storage", MODE_PRIVATE) }
+        val restoredTreeUri = remember {
+            val saved = storagePreferences.getString("selected_tree_uri", null)?.let(Uri::parse)
+            val hasGrant = saved != null && contentResolver.persistedUriPermissions.any {
+                it.uri == saved && it.isReadPermission
+            }
+            if (hasGrant) saved else {
+                if (saved != null) storagePreferences.edit().remove("selected_tree_uri").apply()
+                null
+            }
+        }
+        var treeUri by remember { mutableStateOf(restoredTreeUri) }
+        var currentUri by remember { mutableStateOf(restoredTreeUri) }
         var currentFile by remember { mutableStateOf<File?>(null) }
         var filePathStack by remember { mutableStateOf(emptyList<File>()) }
-        var pathStack by remember { mutableStateOf(listOf<Uri>()) }
+        var pathStack by remember { mutableStateOf(restoredTreeUri?.let { listOf(it) } ?: emptyList()) }
         var entries by remember { mutableStateOf(listOf<FileEntry>()) }
         var visibleEntries by remember { mutableStateOf(listOf<FileEntry>()) }
         var searching by remember { mutableStateOf(false) }
@@ -263,7 +279,8 @@ class MainActivity : ComponentActivity() {
         var showHiddenFiles by remember { mutableStateOf(false) }
         var sortMode by remember { mutableStateOf("name_asc") }
         var viewOptionsExpanded by remember { mutableStateOf(false) }
-        var fileSearchIndex by remember { mutableStateOf<Map<String, List<FileEntry>>>(emptyMap()) }
+        var fileSearchIndex by remember { mutableStateOf<Map<String, TreeScanResult>>(emptyMap()) }
+        var searchTruncated by remember { mutableStateOf(false) }
         var loading by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess()) }
@@ -325,10 +342,20 @@ class MainActivity : ComponentActivity() {
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
-                runCatching {
+                val persisted = runCatching {
                     contentResolver.takePersistableUriPermission(
                         uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     )
+                }.isSuccess
+                if (persisted) {
+                    storagePreferences.edit().putString("selected_tree_uri", uri.toString()).apply()
+                } else {
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        "Izin folder hanya berlaku sementara. Pilih ulang jika aplikasi dimulai kembali.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    storagePreferences.edit().remove("selected_tree_uri").apply()
                 }
                 query = ""
                 debouncedQuery = ""
@@ -397,7 +424,8 @@ class MainActivity : ComponentActivity() {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val docId = DocumentsContract.getDocumentId(folder)
-                        val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, docId)
+                        val accessTree = treeUri ?: folder
+                        val children = DocumentsContract.buildChildDocumentsUriUsingTree(accessTree, docId)
                         val found = mutableListOf<FileEntry>()
                         val cursor = contentResolver.query(
                             children,
@@ -422,7 +450,7 @@ class MainActivity : ComponentActivity() {
                                 val mime = cursor.getString(mimeCol)
                                 val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
                                 val modifiedMs = if (modifiedCol >= 0 && !cursor.isNull(modifiedCol)) cursor.getLong(modifiedCol) else 0L
-                                val uri = DocumentsContract.buildDocumentUriUsingTree(folder, id)
+                                val uri = DocumentsContract.buildDocumentUriUsingTree(accessTree, id)
                                 found += FileEntry(name = name, uri = uri, isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR, size = size, modifiedMs = modifiedMs)
                             }
                         }
@@ -476,14 +504,17 @@ class MainActivity : ComponentActivity() {
                     .toList()
             }
 
+            searchTruncated = false
             val candidates = if (term.isBlank()) {
                 entries
             } else if (currentFile != null) {
                 val folder = currentFile!!
                 val cacheKey = folder.absolutePath
-                fileSearchIndex[cacheKey] ?: scanFileTree(folder).also {
+                val scan = fileSearchIndex[cacheKey] ?: scanFileTree(folder).also {
                     fileSearchIndex = (fileSearchIndex + (cacheKey to it)).entries.toList().takeLast(4).associate { it.toPair() }
                 }
+                searchTruncated = scan.truncated
+                scan.entries
             } else {
                 withContext(Dispatchers.IO) {
                     val root = treeUri
@@ -958,9 +989,14 @@ if (currentUri == null && currentFile == null) {
                                 Text(if (selectedKeys.isEmpty()) currentFolderTitle else "${selectedKeys.size} dipilih", style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1)
-                                Text(if (searching) "Sedang mencari…" else "${visibleEntries.size} item",
+                                Text(
+                                    buildString {
+                                        append(if (searching) "Sedang mencari…" else "${visibleEntries.size} item")
+                                        if (searchTruncated) append(" • hasil dibatasi 50.000 item")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    color = if (searchTruncated) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             if (clipboardEntry != null) {
                                 IconButton(onClick = { pasteClipboard() }) {
