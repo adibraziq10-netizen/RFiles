@@ -1,8 +1,15 @@
 package com.adib.rfiles
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -32,7 +39,24 @@ data class FileEntry(val name: String, val uri: Uri, val isDirectory: Boolean, v
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        createNotificationChannel()
         setContent { RFilesApp() }
+    }
+
+    private fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                "rfiles_general",
+                "RFiles",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifikasi dari RFiles"
+            }
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
     }
 
     @Composable
@@ -46,6 +70,44 @@ class MainActivity : ComponentActivity() {
         var query by remember { mutableStateOf("") }
         var loading by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
+        var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess()) }
+        var notificationGranted by remember {
+            mutableStateOf(Build.VERSION.SDK_INT < 33 ||
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        }
+
+        val allFilesSettings = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) {
+            allFilesGranted = hasAllFilesAccess()
+        }
+        val notificationPermission = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            notificationGranted = granted
+        }
+
+        fun openAllFilesSettings() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                runCatching { allFilesSettings.launch(intent) }.onFailure {
+                    allFilesSettings.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else {
+                allFilesGranted = true
+            }
+        }
+
+        fun requestNotifications() {
+            if (Build.VERSION.SDK_INT >= 33) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                notificationGranted = true
+            }
+        }
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
@@ -194,6 +256,59 @@ class MainActivity : ComponentActivity() {
                             Icon(Icons.Default.FolderOpen, contentDescription = "Choose folder")
                         }
                     }
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (allFilesGranted) Icons.Default.CheckCircle else Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = if (allFilesGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Akses semua file", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (allFilesGranted) "Diizinkan" else "Belum diizinkan",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!allFilesGranted) {
+                                    TextButton(onClick = { openAllFilesSettings() }) { Text("Aktifkan") }
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (notificationGranted) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                                    contentDescription = null,
+                                    tint = if (notificationGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Notifikasi", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (notificationGranted) "Diizinkan" else "Belum diizinkan",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!notificationGranted) {
+                                    TextButton(onClick = { requestNotifications() }) { Text("Izinkan") }
+                                }
+                            }
+                            Text(
+                                "Akses semua file dikelola melalui Pengaturan Android. Kamu tetap bisa memilih folder secara manual jika tidak mengaktifkannya.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
 
                     OutlinedTextField(
                         value = query, onValueChange = { query = it },
