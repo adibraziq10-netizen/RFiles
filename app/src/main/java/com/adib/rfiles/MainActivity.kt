@@ -850,7 +850,8 @@ class MainActivity : ComponentActivity() {
                                                     text = { Text("Potong") },
                                                     leadingIcon = { Icon(Icons.Default.ContentCut, null) },
                                                     onClick = {
-                                                        clipboardPath = file.file
+                                                        clipboardEntry = file
+                                                        clipboardParentUri = currentUri
                                                         clipboardIsCut = true
                                                         actionTarget = null
                                                     }
