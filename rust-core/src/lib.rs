@@ -60,14 +60,13 @@ fn list_directory(path: &str) -> String {
 
 fn scan_tree(path: &str, max_entries: usize) -> String {
     let root = PathBuf::from(path);
-    let root_metadata = match fs::symlink_metadata(&root) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => metadata,
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => {
             return encode_listing(Vec::new(), false, Some("Search root is not a regular directory".to_owned()));
         }
         Err(error) => return encode_listing(Vec::new(), false, Some(error.to_string())),
-    };
-    drop(root_metadata);
+    }
     let mut pending = vec![root];
     let mut rows = Vec::new();
     let mut truncated = false;
