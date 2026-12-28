@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
         }
 
+        var showPermissionDialog by remember { mutableStateOf(false) }
+
         val allFilesSettings = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) {
@@ -234,177 +236,293 @@ class MainActivity : ComponentActivity() {
 
         MaterialTheme(
             colorScheme = darkColorScheme(
-                primary = androidx.compose.ui.graphics.Color(0xFF9AB8FF),
-                secondary = androidx.compose.ui.graphics.Color(0xFFB8C7E8),
-                background = androidx.compose.ui.graphics.Color(0xFF0B0E14),
-                surface = androidx.compose.ui.graphics.Color(0xFF121722)
+                primary = androidx.compose.ui.graphics.Color(0xFFB7C8FF),
+                secondary = androidx.compose.ui.graphics.Color(0xFFB8D8D0),
+                background = androidx.compose.ui.graphics.Color(0xFF0B0F14),
+                surface = androidx.compose.ui.graphics.Color(0xFF151B23),
+                surfaceVariant = androidx.compose.ui.graphics.Color(0xFF202936)
             )
         ) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 18.dp)) {
+                Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text("RFiles", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                            Text("Your files, without the clutter", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall)
+                        Surface(Modifier.size(46.dp), shape = RoundedCornerShape(15.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.FolderCopy, null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(25.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("RFiles", style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold)
+                            Text(if (currentUri == null) "Ruang untuk semua file kamu" else "Penyimpanan perangkat",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { showPermissionDialog = true }) {
+                            Icon(Icons.Default.Settings, "Pengaturan izin")
                         }
                         IconButton(onClick = { picker.launch(null) }) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "Choose folder")
+                            Icon(Icons.Default.CreateNewFolder, "Pilih folder")
                         }
                     }
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    if (allFilesGranted) Icons.Default.CheckCircle else Icons.Default.FolderOpen,
-                                    contentDescription = null,
-                                    tint = if (allFilesGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("Akses semua file", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        if (allFilesGranted) "Diizinkan" else "Belum diizinkan",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (!allFilesGranted) {
-                                    TextButton(onClick = { openAllFilesSettings() }) { Text("Aktifkan") }
-                                }
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    if (notificationGranted) Icons.Default.NotificationsActive else Icons.Default.Notifications,
-                                    contentDescription = null,
-                                    tint = if (notificationGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("Notifikasi", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        if (notificationGranted) "Diizinkan" else "Belum diizinkan",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (!notificationGranted) {
-                                    TextButton(onClick = { requestNotifications() }) { Text("Izinkan") }
-                                }
-                            }
-                            Text(
-                                "Akses semua file dikelola melalui Pengaturan Android. Kamu tetap bisa memilih folder secara manual jika tidak mengaktifkannya.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
 
                     OutlinedTextField(
                         value = query, onValueChange = { query = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Search files and folders") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        placeholder = { Text("Cari file atau folder") },
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
                         trailingIcon = {
                             if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                                Icon(Icons.Default.Close, "Hapus pencarian")
                             }
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(18.dp)
+                        shape = RoundedCornerShape(18.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedContainerColor = MaterialTheme.colorScheme.surface
+                        )
                     )
-                    Spacer(Modifier.height(16.dp))
-
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (currentUri == null) "Storage" else "Browse", style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text(if (searching) "Searching…" else "${visibleEntries.size} items", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(20.dp))
 
                     if (currentUri == null) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Default.FolderCopy, null, tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(54.dp))
-                                Spacer(Modifier.height(12.dp))
-                                Text("Choose a folder to get started", style = MaterialTheme.typography.titleMedium)
-                                Spacer(Modifier.height(6.dp))
-                                Text("RFiles uses Android's folder permission system.",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(18.dp))
-                                Button(onClick = { picker.launch(null) }) { Text("Choose folder") }
-                            }
-                        }
-                    } else {
-                        if (pathStack.size > 1) {
-                            TextButton(onClick = {
-                                pathStack = pathStack.dropLast(1)
-                                currentUri = pathStack.last()
-                            }) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(6.dp)); Text("Back") }
-                        }
-                        when {
-                            loading -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator()
-                            }
-                            error != null -> Text(error!!, color = MaterialTheme.colorScheme.error)
-                            else -> {
-                                val sorted = visibleEntries
-                                if (sorted.isEmpty()) {
-                                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                                        Text(if (query.isBlank()) "This folder is empty" else "No matching files")
-                                    }
-                                } else {
-                                    LazyColumn(
-                                        modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(bottom = 24.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        items(sorted, key = { it.uri.toString() }) { file ->
-                                            Row(
-                                                Modifier.fillMaxWidth().clickable {
-                                                    if (file.isDirectory) {
-                                                        pathStack = pathStack + file.uri
-                                                        currentUri = file.uri
-                                                    }
-                                                }.padding(vertical = 11.dp, horizontal = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
-                                                    null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(27.dp)
-                                                )
-                                                Spacer(Modifier.width(14.dp))
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(file.name, maxLines = 1, fontWeight = FontWeight.Medium)
-                                                    Text(if (file.isDirectory) "Folder" else formatSize(file.size),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                                if (file.isDirectory) Icon(Icons.Default.ChevronRight, null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 28.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            item {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(26.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                                ) {
+                                    Column(Modifier.padding(20.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("FILE MANAGER", color = MaterialTheme.colorScheme.primary,
+                                                    style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                Spacer(Modifier.height(8.dp))
+                                                Text("Semua file.\nSatu tempat.", style = MaterialTheme.typography.headlineMedium,
+                                                    fontWeight = FontWeight.Bold)
                                             }
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                            Icon(Icons.Default.FolderSpecial, null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(62.dp))
+                                        }
+                                        Spacer(Modifier.height(18.dp))
+                                        Text(
+                                            if (allFilesGranted) "Akses penyimpanan sudah aktif."
+                                            else "Hubungkan penyimpanan untuk mulai menjelajahi file.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        Spacer(Modifier.height(16.dp))
+                                        Button(
+                                            onClick = { if (allFilesGranted) picker.launch(null) else openAllFilesSettings() },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(15.dp),
+                                            contentPadding = PaddingValues(vertical = 14.dp)
+                                        ) {
+                                            Icon(Icons.Default.FolderOpen, null)
+                                            Spacer(Modifier.width(9.dp))
+                                            Text(if (allFilesGranted) "Jelajahi folder" else "Aktifkan akses file")
+                                        }
+                                        if (!allFilesGranted) {
+                                            TextButton(onClick = { picker.launch(null) },
+                                                modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                                                Text("Pilih folder secara manual")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            item {
+                                Text("Akses cepat", style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    QuickAccessCard("Pilih folder", "Jelajahi lokasi", Icons.Default.FolderOpen,
+                                        Modifier.weight(1f)) { picker.launch(null) }
+                                    QuickAccessCard("Izin aplikasi", "Atur akses", Icons.Default.Security,
+                                        Modifier.weight(1f)) { showPermissionDialog = true }
+                                }
+                            }
+                            item {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.TipsAndUpdates, null,
+                                            tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(12.dp))
+                                        Column {
+                                            Text("Tips", fontWeight = FontWeight.SemiBold)
+                                            Text("Cari file dari folder yang sedang kamu buka.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
                             }
                         }
+                    } else {
+                        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                if (pathStack.size > 1) {
+                                    pathStack = pathStack.dropLast(1)
+                                    currentUri = pathStack.last()
+                                } else {
+                                    currentUri = null
+                                    treeUri = null
+                                    pathStack = emptyList()
+                                }
+                            }) { Icon(Icons.Default.ArrowBack, "Kembali") }
+                            Column(Modifier.weight(1f)) {
+                                Text("Jelajahi file", style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold)
+                                Text(if (searching) "Sedang mencari…" else "\${visibleEntries.size} item",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { picker.launch(null) }) {
+                                Icon(Icons.Default.FolderOpen, "Ganti folder")
+                            }
+                        }
+                        when {
+                            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                            error != null -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                Text(error!!, color = MaterialTheme.colorScheme.error)
+                            }
+                            visibleEntries.isEmpty() -> Box(Modifier.fillMaxWidth().weight(1f),
+                                contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(Icons.Default.SearchOff, null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(46.dp))
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(if (query.isBlank()) "Folder ini masih kosong" else "Tidak ada hasil",
+                                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(if (query.isBlank()) "File di sini akan muncul." else "Coba kata kunci lain.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            else -> LazyColumn(
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(bottom = 28.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                items(visibleEntries, key = { it.uri.toString() }) { file ->
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable {
+                                            if (file.isDirectory) {
+                                                pathStack = pathStack + file.uri
+                                                currentUri = file.uri
+                                            }
+                                        }.padding(horizontal = 12.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(Modifier.size(44.dp), shape = RoundedCornerShape(13.dp),
+                                            color = if (file.isDirectory) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+                                            else MaterialTheme.colorScheme.surfaceVariant) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                                                    null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(23.dp))
+                                            }
+                                        }
+                                        Spacer(Modifier.width(13.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(file.name, maxLines = 1, fontWeight = FontWeight.Medium)
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(if (file.isDirectory) "Folder" else formatSize(file.size),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Icon(if (file.isDirectory) Icons.Default.ChevronRight else Icons.Default.MoreHoriz,
+                                            null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                }
+                            }
+                        }
                     }
                 }
+            }
+
+            if (showPermissionDialog) {
+                AlertDialog(
+                    onDismissRequest = { showPermissionDialog = false },
+                    title = { Text("Izin RFiles", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.FolderOpen, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Akses semua file", fontWeight = FontWeight.SemiBold)
+                                    Text(if (allFilesGranted) "Sudah aktif" else "Diperlukan untuk akses penyimpanan luas",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (!allFilesGranted) TextButton(onClick = { openAllFilesSettings() }) { Text("Aktifkan") }
+                            }
+                            HorizontalDivider()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Notifications, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Notifikasi", fontWeight = FontWeight.SemiBold)
+                                    Text(if (notificationGranted) "Sudah diizinkan" else "Opsional",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (!notificationGranted) TextButton(onClick = { requestNotifications() }) { Text("Izinkan") }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showPermissionDialog = false }) { Text("Selesai") }
+                    },
+                    shape = RoundedCornerShape(24.dp)
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun QuickAccessCard(
+        title: String,
+        subtitle: String,
+        icon: androidx.compose.ui.graphics.vector.ImageVector,
+        modifier: Modifier = Modifier,
+        onClick: () -> Unit
+    ) {
+        Card(
+            modifier = modifier.clickable(onClick = onClick),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(25.dp))
+                Spacer(Modifier.height(16.dp))
+                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
