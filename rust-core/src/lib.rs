@@ -123,9 +123,125 @@ pub extern "system" fn Java_com_adib_rfiles_RustCore_scanTree(
     to_jstring(&mut env, scan_tree(&path, limit))
 }
 
+
+fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        fs::create_dir_all(destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_recursive(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+        fs::set_permissions(destination, metadata.permissions())?;
+        Ok(())
+    } else {
+        if let Some(parent) = destination.parent() { fs::create_dir_all(parent)?; }
+        fs::copy(source, destination)?;
+        Ok(())
+    }
+}
+
+fn operation_result(result: std::io::Result<()>) -> String {
+    match result {
+        Ok(()) => "OK".to_owned(),
+        Err(error) => format!("ERROR:{}", error),
+    }
+}
+
+fn create_directory(path: &str) -> String {
+    operation_result(fs::create_dir(Path::new(path)))
+}
+fn create_file(path: &str) -> String {
+    operation_result(fs::OpenOptions::new().write(true).create_new(true).open(Path::new(path)).map(|_| ()))
+}
+fn read_text(path: &str) -> String {
+    match fs::read_to_string(Path::new(path)) {
+        Ok(value) => format!("OK\\n{}", value),
+        Err(error) => format!("ERROR:{}", error),
+    }
+}
+fn write_text(path: &str, content: &str) -> String {
+    operation_result(fs::write(Path::new(path), content))
+}
+fn rename_path(source: &str, destination: &str) -> String {
+    operation_result(fs::rename(Path::new(source), Path::new(destination)))
+}
+fn delete_path(path: &str) -> String {
+    let path = Path::new(path);
+    let result = fs::symlink_metadata(path).and_then(|metadata| {
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
+    });
+    operation_result(result)
+}
+fn copy_path(source: &str, destination: &str) -> String {
+    operation_result(copy_recursive(Path::new(source), Path::new(destination)))
+}
+fn move_path(source: &str, destination: &str) -> String {
+    let source_path = Path::new(source);
+    let destination_path = Path::new(destination);
+    match fs::rename(source_path, destination_path) {
+        Ok(()) => "OK".to_owned(),
+        Err(rename_error) => match copy_recursive(source_path, destination_path) {
+            Ok(()) => match fs::symlink_metadata(source_path).and_then(|m| {
+                if m.is_dir() && !m.file_type().is_symlink() { fs::remove_dir_all(source_path) } else { fs::remove_file(source_path) }
+            }) {
+                Ok(()) => "OK".to_owned(),
+                Err(error) => format!("ERROR:copied but source cleanup failed: {}", error),
+            },
+            Err(copy_error) => format!("ERROR:move failed ({}); copy failed ({})", rename_error, copy_error),
+        },
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_createDirectory(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, create_directory(&path))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_createFile(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, create_file(&path))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_readText(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, read_text(&path))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_writeText(mut env: JNIEnv, _class: JClass, path: JString, content: JString) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+    let Some(content) = read_string(&mut env, &content) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, write_text(&path, &content))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_renamePath(mut env: JNIEnv, _class: JClass, source: JString, destination: JString) -> jstring {
+    let (Some(source), Some(destination)) = (read_string(&mut env, &source), read_string(&mut env, &destination)) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, rename_path(&source, &destination))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_deletePath(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, delete_path(&path))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_copyPath(mut env: JNIEnv, _class: JClass, source: JString, destination: JString) -> jstring {
+    let (Some(source), Some(destination)) = (read_string(&mut env, &source), read_string(&mut env, &destination)) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, copy_path(&source, &destination))
+}
+#[no_mangle]
+pub extern "system" fn Java_com_adib_rfiles_RustCore_movePath(mut env: JNIEnv, _class: JClass, source: JString, destination: JString) -> jstring {
+    let (Some(source), Some(destination)) = (read_string(&mut env, &source), read_string(&mut env, &destination)) else { return std::ptr::null_mut(); };
+    to_jstring(&mut env, move_path(&source, &destination))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{filter_and_sort, list_directory, scan_tree};
+    use super::{copy_path, create_directory, create_file, delete_path, filter_and_sort, list_directory, move_path, read_text, rename_path, scan_tree, write_text};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -174,4 +290,23 @@ mod tests {
         assert!(scanned.contains("hello.txt"));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn creates_edits_renames_copies_moves_and_deletes_files() {
+        let root = temp_dir();
+        let source = root.join("note.txt");
+        let copied = root.join("copy.txt");
+        let moved = root.join("moved.txt");
+        assert_eq!(create_directory(root.join("folder").to_str().unwrap()), "OK");
+        assert_eq!(create_file(source.to_str().unwrap()), "OK");
+        assert_eq!(write_text(source.to_str().unwrap(), "RFiles note"), "OK");
+        assert_eq!(read_text(source.to_str().unwrap()), "OK\\nRFiles note");
+        assert_eq!(rename_path(source.to_str().unwrap(), copied.to_str().unwrap()), "OK");
+        assert_eq!(copy_path(copied.to_str().unwrap(), moved.to_str().unwrap()), "OK");
+        assert_eq!(move_path(moved.to_str().unwrap(), root.join("folder/moved.txt").to_str().unwrap()), "OK");
+        assert_eq!(delete_path(copied.to_str().unwrap()), "OK");
+        assert!(!copied.exists());
+        assert!(root.join("folder/moved.txt").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
 }
