@@ -3,7 +3,7 @@ package com.adib.rfiles
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.Settings
 import android.provider.DocumentsContract
 import java.io.File
+import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +34,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 
 data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) { val key: String get() = file?.absolutePath ?: uri.toString() }
@@ -42,6 +44,26 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         createNotificationChannel()
         setContent { RFilesApp() }
+    }
+
+    private fun openFileEntry(entry: FileEntry) {
+        try {
+            val contentUri = when {
+                entry.file != null -> FileProvider.getUriForFile(this, "$packageName.fileprovider", entry.file)
+                entry.uri != null -> entry.uri
+                else -> return
+            }
+            val mime = entry.file?.extension?.takeIf { it.isNotBlank() }?.let {
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase())
+            } ?: contentResolver.getType(contentUri) ?: "*/*"
+            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(contentUri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(intent, "Buka dengan"))
+        } catch (_: ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, "Tidak ada aplikasi untuk membuka file ini.", android.widget.Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(this, e.localizedMessage ?: "File tidak dapat dibuka.", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun hasAllFilesAccess(): Boolean =
@@ -80,6 +102,7 @@ class MainActivity : ComponentActivity() {
         }
 
         var showPermissionDialog by remember { mutableStateOf(false) }
+        var folderLoadJob by remember { mutableStateOf<Job?>(null) }
 
         val allFilesSettings = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -120,6 +143,7 @@ class MainActivity : ComponentActivity() {
                 contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+                query = ""
                 treeUri = uri
                 currentUri = uri
                 currentFile = null
@@ -129,26 +153,31 @@ class MainActivity : ComponentActivity() {
         }
 
         fun loadFileFolder(folder: File) {
+            folderLoadJob?.cancel()
             loading = true
             error = null
-            lifecycleScope.launch {
+            folderLoadJob = lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
+                        if (!folder.exists() || !folder.isDirectory || !folder.canRead()) throw SecurityException("Folder tidak dapat diakses.")
                         folder.listFiles()?.map { child ->
                             FileEntry(child.name, file = child, isDirectory = child.isDirectory, size = if (child.isFile) child.length() else 0L)
                         }?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
                             ?: throw SecurityException("Tidak dapat membaca folder ini.")
                     }
                 }
-                result.onSuccess { entries = it }.onFailure { error = it.localizedMessage ?: "Tidak dapat membaca folder ini" }
-                loading = false
+                if (currentFile == folder) {
+                    result.onSuccess { entries = it }.onFailure { error = it.localizedMessage ?: "Tidak dapat membaca folder ini" }
+                    loading = false
+                }
             }
         }
 
         fun loadFolder(folder: Uri) {
+            folderLoadJob?.cancel()
             loading = true
             error = null
-            lifecycleScope.launch {
+            folderLoadJob = lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         val docId = DocumentsContract.getDocumentId(folder)
@@ -180,13 +209,17 @@ class MainActivity : ComponentActivity() {
                         found
                     }
                 }
-                result.onSuccess { entries = it }
-                    .onFailure { error = it.localizedMessage ?: "Could not read this folder" }
-                loading = false
+                if (currentUri == folder) {
+                    result.onSuccess { entries = it }
+                        .onFailure { error = it.localizedMessage ?: "Tidak dapat membaca folder ini" }
+                    loading = false
+                }
             }
         }
 
         LaunchedEffect(currentUri, currentFile) {
+            folderLoadJob?.cancel()
+            loading = true
             when { currentFile != null -> loadFileFolder(currentFile!!); currentUri != null -> loadFolder(currentUri!!); else -> entries = emptyList() }
         }
 
@@ -239,20 +272,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val packed = candidates.joinToString("\n") {
-                "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t${it.key}\t${it.size}"
-            }
+            val packed = candidates.mapIndexed { index, entry ->
+                "${if (entry.isDirectory) "1" else "0"}\t${entry.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t$index\t${entry.size}"
+            }.joinToString("\n")
             val sortedText = withContext(Dispatchers.Default) {
-                runCatching {
-                    RustCore.filterAndSort(packed, term)
-                }.getOrDefault("")
+                runCatching { RustCore.filterAndSort(packed, term) }
+                    .getOrElse {
+                        candidates.filter { term.isBlank() || it.name.contains(term, ignoreCase = true) }
+                            .sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+                            .map { entry -> "\${if (entry.isDirectory) "1" else "0"}\t\${entry.name}\t\${candidates.indexOf(entry)}\t\${entry.size}" }
+                            .joinToString("\n")
+                    }
             }
-            val byUri = candidates.associateBy { it.key }
             visibleEntries = sortedText.lineSequence()
                 .filter { it.isNotBlank() }
                 .mapNotNull { line ->
-                    val uriText = line.split('\t', limit = 4).getOrNull(2)
-                    byUri[uriText]
+                    val candidateIndex = line.split('\t', limit = 4).getOrNull(2)?.toIntOrNull()
+                    candidateIndex?.let { candidates.getOrNull(it) }
                 }
                 .distinctBy { it.key }
                 .toList()
@@ -451,8 +487,11 @@ class MainActivity : ComponentActivity() {
                                     Row(
                                         Modifier.fillMaxWidth().clickable {
                                             if (file.isDirectory) {
+                                                query = ""
                                                 if (file.file != null) { currentFile = file.file; filePathStack = filePathStack + file.file }
                                                 else if (file.uri != null) { pathStack = pathStack + file.uri; currentUri = file.uri }
+                                            } else {
+                                                openFileEntry(file)
                                             }
                                         }.padding(horizontal = 12.dp, vertical = 13.dp),
                                         verticalAlignment = Alignment.CenterVertically
