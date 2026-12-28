@@ -176,6 +176,7 @@ class MainActivity : ComponentActivity() {
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
                 query = ""
+                debouncedQuery = ""
                 treeUri = uri
                 currentUri = uri
                 currentFile = null
@@ -487,6 +488,8 @@ class MainActivity : ComponentActivity() {
                         Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = {
+                                query = ""
+                                debouncedQuery = ""
                                 if (currentFile != null) {
                                     if (filePathStack.size > 1) { filePathStack = filePathStack.dropLast(1); currentFile = filePathStack.last() }
                                     else { currentFile = null; filePathStack = emptyList() }
@@ -499,6 +502,13 @@ class MainActivity : ComponentActivity() {
                                 Text(if (searching) "Sedang mencari…" else "${visibleEntries.size} item",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = {
+                                fileSearchIndex = emptyMap()
+                                if (currentFile != null) loadFileFolder(currentFile!!)
+                                else currentUri?.let { loadFolder(it) }
+                            }) {
+                                Icon(Icons.Default.Refresh, "Muat ulang")
                             }
                             IconButton(onClick = { picker.launch(null) }) {
                                 Icon(Icons.Default.FolderOpen, "Ganti folder")
@@ -535,6 +545,7 @@ class MainActivity : ComponentActivity() {
                                         Modifier.fillMaxWidth().clickable {
                                             if (file.isDirectory) {
                                                 query = ""
+                                                debouncedQuery = ""
                                                 if (file.file != null) {
                                                     val base = currentFile
                                                     val additions = mutableListOf<File>()
