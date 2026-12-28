@@ -174,7 +174,7 @@ class MainActivity : ComponentActivity() {
                                 val mime = cursor.getString(mimeCol)
                                 val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
                                 val uri = DocumentsContract.buildDocumentUriUsingTree(folder, id)
-                                found += FileEntry(name, uri, mime == DocumentsContract.Document.MIME_TYPE_DIR, size)
+                                found += FileEntry(name = name, uri = uri, isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR, size = size)
                             }
                         }
                         found
@@ -224,10 +224,10 @@ class MainActivity : ComponentActivity() {
                                 val mime = cursor.getString(mimeCol)
                                 val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
                                 found += FileEntry(
-                                    name,
-                                    DocumentsContract.buildDocumentUriUsingTree(root, id),
-                                    mime == DocumentsContract.Document.MIME_TYPE_DIR,
-                                    size
+                                    name = name,
+                                    uri = DocumentsContract.buildDocumentUriUsingTree(root, id),
+                                    isDirectory = mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                                    size = size
                                 )
                             }
                         }
