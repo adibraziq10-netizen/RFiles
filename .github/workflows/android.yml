@@ -28,15 +28,20 @@ jobs:
           targets: aarch64-linux-android, armv7-linux-androideabi
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
+      - name: Check Rust code
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: rust-core
       - name: Build Rust libraries
         run: cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
         working-directory: rust-core
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Build debug APK
-        run: gradle assembleDebug
+      - name: Run Android lint and build APKs
+        run: gradle lintDebug assembleDebug assembleRelease
       - uses: actions/upload-artifact@v4
         with:
-          name: RFiles-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: RFiles-apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
