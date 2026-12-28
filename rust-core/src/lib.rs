@@ -7,6 +7,7 @@ struct Row<'a> {
     kind: &'a str,
     name: &'a str,
     folded: String,
+    rank: u8,
 }
 
 #[no_mangle]
@@ -36,12 +37,24 @@ pub extern "system" fn Java_com_adib_rfiles_RustCore_filterAndSort(
             if !needle.is_empty() && !folded.contains(&needle) {
                 return None;
             }
-            Some(Row { raw, kind, name, folded })
+            let rank = if needle.is_empty() || folded == needle {
+                0
+            } else if folded.starts_with(&needle) {
+                1
+            } else if folded.split(|ch: char| !ch.is_alphanumeric())
+                .any(|word| word.starts_with(&needle))
+            {
+                2
+            } else {
+                3
+            };
+            Some(Row { raw, kind, name, folded, rank })
         })
         .collect();
 
     rows.sort_unstable_by(|a, b| {
-        b.kind.cmp(a.kind)
+        a.rank.cmp(&b.rank)
+            .then_with(|| b.kind.cmp(a.kind))
             .then_with(|| a.folded.cmp(&b.folded))
             .then_with(|| a.name.cmp(b.name))
     });
