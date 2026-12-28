@@ -106,9 +106,9 @@ class MainActivity : ComponentActivity() {
             delay(if (query.isBlank()) 0L else 140L)
             searching = query.isNotBlank()
             val term = query.trim()
-            val (candidates, usedProviderSearch) = withContext(Dispatchers.IO) {
+            val candidates = withContext(Dispatchers.IO) {
                 if (term.isBlank()) {
-                    entries to false
+                    entries
                 } else {
                     val root = treeUri
                     val providerResults = if (root != null) runCatching {
@@ -146,7 +146,7 @@ class MainActivity : ComponentActivity() {
                     }.getOrNull() else null
 
                     // null means the provider does not support search; empty means no matches.
-                    if (providerResults != null) providerResults to true else entries to false
+                    providerResults ?: entries
                 }
             }
 
@@ -155,7 +155,7 @@ class MainActivity : ComponentActivity() {
             }
             val sortedText = withContext(Dispatchers.Default) {
                 runCatching {
-                    RustCore.filterAndSort(packed, if (usedProviderSearch) "" else term)
+                    RustCore.filterAndSort(packed, term)
                 }.getOrDefault("")
             }
             val byUri = candidates.associateBy { it.uri.toString() }
