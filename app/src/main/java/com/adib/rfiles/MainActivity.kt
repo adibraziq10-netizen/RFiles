@@ -11,7 +11,6 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.DocumentsContract
 import java.io.File
-import java.util.Locale
 import android.util.LruCache
 import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
@@ -156,7 +155,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val searchWordSeparator = Regex("[^\\p{L}\\p{N}]+")
     private val maxTextBytes = 2 * 1024 * 1024
 
     private fun readLimitedText(input: InputStream): String {
