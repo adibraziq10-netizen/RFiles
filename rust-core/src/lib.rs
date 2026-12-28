@@ -125,6 +125,9 @@ pub extern "system" fn Java_com_adib_rfiles_RustCore_scanTree(
 
 
 fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
+    if destination.exists() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination already exists"));
+    }
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_dir() && !metadata.file_type().is_symlink() {
         fs::create_dir_all(destination)?;
@@ -156,7 +159,7 @@ fn create_file(path: &str) -> String {
 }
 fn read_text(path: &str) -> String {
     match fs::read_to_string(Path::new(path)) {
-        Ok(value) => format!("OK\\n{}", value),
+        Ok(value) => format!("OK\n{}", value),
         Err(error) => format!("ERROR:{}", error),
     }
 }
@@ -164,7 +167,11 @@ fn write_text(path: &str, content: &str) -> String {
     operation_result(fs::write(Path::new(path), content))
 }
 fn rename_path(source: &str, destination: &str) -> String {
-    operation_result(fs::rename(Path::new(source), Path::new(destination)))
+    let destination = Path::new(destination);
+    if destination.exists() {
+        return "ERROR:destination already exists".to_owned();
+    }
+    operation_result(fs::rename(Path::new(source), destination))
 }
 fn delete_path(path: &str) -> String {
     let path = Path::new(path);
@@ -183,6 +190,9 @@ fn copy_path(source: &str, destination: &str) -> String {
 fn move_path(source: &str, destination: &str) -> String {
     let source_path = Path::new(source);
     let destination_path = Path::new(destination);
+    if destination_path.exists() {
+        return "ERROR:destination already exists".to_owned();
+    }
     match fs::rename(source_path, destination_path) {
         Ok(()) => "OK".to_owned(),
         Err(rename_error) => match copy_recursive(source_path, destination_path) {
@@ -299,7 +309,7 @@ mod tests {
         assert_eq!(create_directory(root.join("folder").to_str().unwrap()), "OK");
         assert_eq!(create_file(source.to_str().unwrap()), "OK");
         assert_eq!(write_text(source.to_str().unwrap(), "RFiles note"), "OK");
-        assert_eq!(read_text(source.to_str().unwrap()), "OK\\nRFiles note");
+        assert_eq!(read_text(source.to_str().unwrap()), "OK\nRFiles note");
         assert_eq!(rename_path(source.to_str().unwrap(), copied.to_str().unwrap()), "OK");
         assert_eq!(copy_path(copied.to_str().unwrap(), moved.to_str().unwrap()), "OK");
         assert_eq!(move_path(moved.to_str().unwrap(), root.join("folder/moved.txt").to_str().unwrap()), "OK");
