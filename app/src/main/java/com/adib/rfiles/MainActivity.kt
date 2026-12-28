@@ -87,6 +87,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun shareFileEntry(entry: FileEntry) {
+        try {
+            val uri = when {
+                entry.file != null -> FileProvider.getUriForFile(this, "$packageName.fileprovider", entry.file)
+                entry.uri != null -> entry.uri
+                else -> return
+            }
+            val mime = entry.file?.extension?.takeIf { it.isNotBlank() }?.let {
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase())
+            } ?: contentResolver.getType(uri) ?: "*/*"
+            val intent = Intent(Intent.ACTION_SEND).setType(mime)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(intent, "Bagikan file"))
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(this, e.localizedMessage ?: "Tidak dapat membagikan file.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun hasAllFilesAccess(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
 
@@ -923,6 +942,11 @@ class MainActivity : ComponentActivity() {
                                                         clipboardIsCut = true
                                                         actionTarget = null
                                                     }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Bagikan") },
+                                                    leadingIcon = { Icon(Icons.Default.Share, null) },
+                                                    onClick = { actionTarget = null; shareFileEntry(file) }
                                                 )
                                                 DropdownMenuItem(
                                                     text = { Text("Ubah nama") },
