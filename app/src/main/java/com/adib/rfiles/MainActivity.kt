@@ -426,6 +426,39 @@ class MainActivity : ComponentActivity() {
             if (clipboardIsCut) clipboardPath = null
         }
 
+        fun openTextEditor(file: File) {
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { RustCore.readText(file.absolutePath) }
+                if (result.startsWith("OK\\n")) {
+                    editorTarget = file
+                    editorText = result.substring(3)
+                    dialogMode = "edit_text"
+                } else {
+                    android.widget.Toast.makeText(this@MainActivity, result.removePrefix("ERROR:"), android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        fun renameSelected() {
+            val target = actionTarget?.file ?: return
+            val name = dialogName.trim()
+            if (name.isBlank() || name == "." || name == ".." || name.contains('/')) {
+                android.widget.Toast.makeText(this@MainActivity, "Nama tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            val destination = target.parentFile?.resolve(name) ?: return
+            dialogMode = ""
+            runFileOperation({ RustCore.renamePath(target.absolutePath, destination.absolutePath) }, "Nama berhasil diubah.")
+            actionTarget = null
+        }
+
+        fun deleteSelected() {
+            val target = actionTarget?.file ?: return
+            dialogMode = ""
+            runFileOperation({ RustCore.deletePath(target.absolutePath) }, "Item dihapus.")
+            actionTarget = null
+        }
+
         MaterialTheme(
             colorScheme = darkColorScheme(
                 primary = androidx.compose.ui.graphics.Color(0xFFB7C8FF),
@@ -754,8 +787,57 @@ class MainActivity : ComponentActivity() {
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        Icon(if (file.isDirectory) Icons.Default.ChevronRight else Icons.Default.MoreHoriz,
-                                            null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Box {
+                                            IconButton(onClick = { actionTarget = file }) {
+                                                Icon(Icons.Default.MoreVert, "Aksi file", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            DropdownMenu(
+                                                expanded = actionTarget?.key == file.key,
+                                                onDismissRequest = { actionTarget = null }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Salin") },
+                                                    leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                                    onClick = {
+                                                        clipboardPath = file.file
+                                                        clipboardIsCut = false
+                                                        actionTarget = null
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Potong") },
+                                                    leadingIcon = { Icon(Icons.Default.ContentCut, null) },
+                                                    onClick = {
+                                                        clipboardPath = file.file
+                                                        clipboardIsCut = true
+                                                        actionTarget = null
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Ubah nama") },
+                                                    leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                                                    onClick = {
+                                                        dialogName = file.name
+                                                        dialogMode = "rename"
+                                                    }
+                                                )
+                                                if (!file.isDirectory && file.name.endsWith(".txt", ignoreCase = true)) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Edit teks") },
+                                                        leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                                        onClick = {
+                                                            actionTarget = null
+                                                            file.file?.let { openTextEditor(it) }
+                                                        }
+                                                    )
+                                                }
+                                                DropdownMenuItem(
+                                                    text = { Text("Hapus") },
+                                                    leadingIcon = { Icon(Icons.Default.Delete, null) },
+                                                    onClick = { dialogMode = "delete_confirm" }
+                                                )
+                                            }
+                                        }
                                     }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                                 }
