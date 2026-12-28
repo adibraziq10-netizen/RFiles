@@ -122,6 +122,8 @@ class MainActivity : ComponentActivity() {
         }
 
         var showPermissionDialog by remember { mutableStateOf(false) }
+        var updateApk by remember { mutableStateOf<File?>(null) }
+        var checkingUpdate by remember { mutableStateOf(false) }
         var folderLoadJob by remember { mutableStateOf<Job?>(null) }
 
         val allFilesSettings = rememberLauncherForActivityResult(
@@ -403,6 +405,49 @@ class MainActivity : ComponentActivity() {
                             Text(if (currentUri == null && currentFile == null) "Ruang untuk semua file kamu" else "Penyimpanan perangkat",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(
+                            enabled = !checkingUpdate,
+                            onClick = {
+                                val downloaded = updateApk
+                                if (downloaded != null) {
+                                    if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                                        android.widget.Toast.makeText(this@MainActivity, "Izinkan pemasangan aplikasi, lalu tekan tombol update lagi.", android.widget.Toast.LENGTH_LONG).show()
+                                    } else {
+                                        runCatching { UpdateManager.install(this@MainActivity, downloaded) }
+                                            .onFailure { android.widget.Toast.makeText(this@MainActivity, it.localizedMessage ?: "Tidak dapat membuka pemasang APK.", android.widget.Toast.LENGTH_LONG).show() }
+                                    }
+                                } else {
+                                    checkingUpdate = true
+                                    lifecycleScope.launch {
+                                        try {
+                                            val release = withContext(Dispatchers.IO) { UpdateManager.checkLatest(this@MainActivity) }
+                                            if (release == null) {
+                                                android.widget.Toast.makeText(this@MainActivity, "RFiles sudah menggunakan versi terbaru.", android.widget.Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                android.widget.Toast.makeText(this@MainActivity, "Mengunduh RFiles " + release.versionName + "…", android.widget.Toast.LENGTH_SHORT).show()
+                                                val apk = withContext(Dispatchers.IO) { UpdateManager.download(this@MainActivity, release) }
+                                                updateApk = apk
+                                                if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                                                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                                                    android.widget.Toast.makeText(this@MainActivity, "Unduhan selesai. Izinkan pemasangan aplikasi, lalu tekan ikon update lagi.", android.widget.Toast.LENGTH_LONG).show()
+                                                } else {
+                                                    UpdateManager.install(this@MainActivity, apk)
+                                                }
+                                            }
+                                        } catch (e: Exception) {
+                                            android.widget.Toast.makeText(this@MainActivity, e.localizedMessage ?: "Gagal memeriksa pembaruan.", android.widget.Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            checkingUpdate = false
+                                        }
+                                    }
+                                }
+                            }
+                        ) {
+                            if (checkingUpdate) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else Icon(if (updateApk != null) Icons.Default.SystemUpdateAlt else Icons.Default.SystemUpdate,
+                                if (updateApk != null) "Pasang pembaruan" else "Periksa pembaruan")
                         }
                         IconButton(onClick = { showPermissionDialog = true }) {
                             Icon(Icons.Default.Settings, "Pengaturan izin")
