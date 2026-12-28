@@ -1179,17 +1179,17 @@ class MainActivity : ComponentActivity() {
                                         val textToSave = editorText
                                         if (textToSave.toByteArray(Charsets.UTF_8).size > maxTextBytes) {
                                             android.widget.Toast.makeText(this@MainActivity, "Teks melebihi batas editor 2 MB.", android.widget.Toast.LENGTH_LONG).show()
-                                            return@AlertDialog
+                                        } else {
+                                            dialogMode = ""
+                                            runFileOperation({
+                                                if (target.file != null) RustCore.writeText(target.file.absolutePath, textToSave)
+                                                else if (target.uri != null) {
+                                                    contentResolver.openOutputStream(target.uri, "wt")?.use { it.write(textToSave.toByteArray(Charsets.UTF_8)) }
+                                                        ?: error("Tidak dapat menyimpan file")
+                                                    "OK"
+                                                } else "ERROR:Target file tidak valid"
+                                            }, "Teks disimpan.")
                                         }
-                                        dialogMode = ""
-                                        runFileOperation({
-                                            if (target.file != null) RustCore.writeText(target.file.absolutePath, textToSave)
-                                            else if (target.uri != null) {
-                                                contentResolver.openOutputStream(target.uri, "wt")?.use { it.write(textToSave.toByteArray(Charsets.UTF_8)) }
-                                                    ?: error("Tidak dapat menyimpan file")
-                                                "OK"
-                                            } else "ERROR:Target file tidak valid"
-                                        }, "Teks disimpan.")
                                     } else dialogMode = ""
                                 }
                             }
