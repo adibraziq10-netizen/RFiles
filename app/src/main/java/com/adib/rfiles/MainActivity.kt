@@ -346,7 +346,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val packed = candidates.mapIndexed { index, entry ->
-                "${if (entry.isDirectory) "1" else "0"}\t${entry.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t$index\t${entry.size}"
+                "${if (entry.isDirectory) "0" else "1"}\t${entry.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t$index\t${entry.size}"
             }.joinToString("\n")
             val sortedText = withContext(Dispatchers.Default) {
                 runCatching { RustCore.filterAndSort(packed, term) }
@@ -356,7 +356,7 @@ class MainActivity : ComponentActivity() {
                         }.sortedWith(compareByDescending<Pair<Int, FileEntry>> { it.second.isDirectory }
                             .thenBy { it.second.foldedName })
                             .joinToString("\n") { (index, entry) ->
-                                "${if (entry.isDirectory) "1" else "0"}\t${entry.name}\t$index\t${entry.size}"
+                                "${if (entry.isDirectory) "0" else "1"}\t${entry.name}\t$index\t${entry.size}"
                             }
                     }
             }
