@@ -298,6 +298,17 @@ class MainActivity : ComponentActivity() {
         // Build a bounded filesystem index once for each searched folder.
         LaunchedEffect(debouncedQuery, treeUri, currentUri, currentFile, entries) {
             val term = debouncedQuery.trim()
+
+            // Show matches from the open folder immediately while the deeper index is scanned.
+            // This avoids an empty-looking search screen during the first, uncached search.
+            if (term.isNotBlank() && currentFile != null) {
+                visibleEntries = entries.asSequence()
+                    .filter { it.name.contains(term, ignoreCase = true) }
+                    .sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+                    .distinctBy { it.key }
+                    .toList()
+            }
+
             val candidates = if (term.isBlank()) {
                 entries
             } else if (currentFile != null) {
