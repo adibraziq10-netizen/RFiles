@@ -34,6 +34,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.FileInputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) {
     val key: String get() = file?.absolutePath ?: uri.toString()
@@ -103,6 +108,72 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent.createChooser(intent, "Bagikan file"))
         } catch (e: Exception) {
             android.widget.Toast.makeText(this, e.localizedMessage ?: "Tidak dapat membagikan file.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun createZipArchive(source: File, destination: File) {
+        require(source.exists()) { "Sumber tidak ditemukan." }
+        require(!destination.exists()) { "File ZIP tujuan sudah ada." }
+        val sourceRoot = source.canonicalFile
+        require(!source.isDirectory || !destination.canonicalFile.toPath().startsWith(sourceRoot.toPath())) {
+            "ZIP tidak boleh dibuat di dalam folder sumber."
+        }
+        try {
+            ZipOutputStream(destination.outputStream().buffered()).use { zip ->
+                var entryCount = 0
+                fun addFile(file: File) {
+                    require(++entryCount <= 10000) { "Terlalu banyak item untuk dikompres." }
+                    val relative = file.relativeTo(source.parentFile ?: source).invariantSeparatorsPath
+                    if (file.isDirectory) {
+                        val directoryName = if (relative.endsWith("/")) relative else "$relative/"
+                        zip.putNextEntry(ZipEntry(directoryName))
+                        zip.closeEntry()
+                        file.listFiles()?.sortedBy { it.name.lowercase() }?.forEach(::addFile)
+                    } else {
+                        zip.putNextEntry(ZipEntry(relative))
+                        file.inputStream().buffered().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+                addFile(source)
+            }
+        } catch (error: Exception) {
+            destination.delete()
+            throw error
+        }
+    }
+
+    private fun extractZipArchive(source: File, destination: File) {
+        require(source.isFile && source.extension.equals("zip", ignoreCase = true)) { "File ZIP tidak valid." }
+        require(destination.isDirectory) { "Folder tujuan tidak tersedia." }
+        val root = destination.canonicalFile.toPath()
+        var totalBytes = 0L
+        var entryCount = 0
+        ZipInputStream(source.inputStream().buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                require(++entryCount <= 10000) { "Arsip memiliki terlalu banyak item." }
+                val output = File(destination, entry.name).canonicalFile
+                require(output.toPath().startsWith(root)) { "Arsip berisi jalur file yang tidak aman." }
+                if (entry.isDirectory) {
+                    require(!output.exists() || output.isDirectory) { "Tujuan sudah ada: ${entry.name}" }
+                    require(output.mkdirs() || output.isDirectory) { "Tidak dapat membuat folder ${entry.name}" }
+                } else {
+                    require(!output.exists()) { "File tujuan sudah ada: ${entry.name}" }
+                    require(output.parentFile?.mkdirs() != false) { "Tidak dapat membuat folder tujuan." }
+                    output.outputStream().buffered().use { stream ->
+                        val buffer = ByteArray(32 * 1024)
+                        while (true) {
+                            val count = zip.read(buffer)
+                            if (count < 0) break
+                            totalBytes += count
+                            require(totalBytes <= 512L * 1024 * 1024) { "Ukuran hasil ekstrak melewati batas aman 512 MB." }
+                            stream.write(buffer, 0, count)
+                        }
+                    }
+                }
+                zip.closeEntry()
+            }
         }
     }
 
@@ -945,6 +1016,41 @@ class MainActivity : ComponentActivity() {
                                                         actionTarget = null
                                                     }
                                                 )
+                                                if (file.file != null) {
+                                                    if (file.name.endsWith(".zip", ignoreCase = true) && !file.isDirectory) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Ekstrak ZIP di sini") },
+                                                            leadingIcon = { Icon(Icons.Default.Unarchive, null) },
+                                                            onClick = {
+                                                                actionTarget = null
+                                                                val archive = file.file
+                                                                val destination = currentFile
+                                                                if (archive != null && destination != null) {
+                                                                    runFileOperation({
+                                                                        extractZipArchive(archive, destination)
+                                                                        "OK"
+                                                                    }, "Arsip berhasil diekstrak.")
+                                                                }
+                                                            }
+                                                        )
+                                                    } else {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Kompres ke ZIP") },
+                                                            leadingIcon = { Icon(Icons.Default.FolderZip, null) },
+                                                            onClick = {
+                                                                actionTarget = null
+                                                                val source = file.file
+                                                                val destination = currentFile?.resolve(file.name + ".zip")
+                                                                if (source != null && destination != null) {
+                                                                    runFileOperation({
+                                                                        createZipArchive(source, destination)
+                                                                        "OK"
+                                                                    }, "Arsip ZIP berhasil dibuat.")
+                                                                }
+                                                            }
+                                                        )
+                                                    }
+                                                }
                                                 DropdownMenuItem(
                                                     text = { Text("Bagikan") },
                                                     leadingIcon = { Icon(Icons.Default.Share, null) },
