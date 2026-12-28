@@ -1,6 +1,8 @@
 package com.adib.rfiles
 
 import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -15,6 +17,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,7 +27,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -109,6 +115,50 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent.createChooser(intent, "Bagikan file"))
         } catch (e: Exception) {
             android.widget.Toast.makeText(this, e.localizedMessage ?: "Tidak dapat membagikan file.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun isImageFile(entry: FileEntry): Boolean =
+        !entry.isDirectory && entry.name.substringAfterLast('.', "").lowercase() in
+            setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+
+    private fun decodeThumbnail(entry: FileEntry): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        if (entry.file != null) {
+            BitmapFactory.decodeFile(entry.file.absolutePath, bounds)
+        } else {
+            val uri = entry.uri ?: return null
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 192) sample *= 2
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return if (entry.file != null) {
+            BitmapFactory.decodeFile(entry.file.absolutePath, options)
+        } else {
+            val uri = entry.uri ?: return null
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        }
+    }
+
+    @Composable
+    private fun FileThumbnail(entry: FileEntry) {
+        val bitmap by produceState<Bitmap?>(initialValue = null, key1 = entry.key) {
+            value = withContext(Dispatchers.IO) { runCatching { decodeThumbnail(entry) }.getOrNull() }
+        }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = entry.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(Icons.Default.Image, contentDescription = "Pratinjau gambar", modifier = Modifier.size(23.dp))
         }
     }
 
@@ -998,10 +1048,14 @@ class MainActivity : ComponentActivity() {
                                             color = if (file.isDirectory) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
                                             else MaterialTheme.colorScheme.surfaceVariant) {
                                             Box(contentAlignment = Alignment.Center) {
-                                                Icon(if (file.key in selectedKeys) Icons.Default.CheckCircle else if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
-                                                    null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(23.dp))
+                                                when {
+                                                    file.key in selectedKeys -> Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(23.dp))
+                                                    isImageFile(file) -> FileThumbnail(file)
+                                                    else -> Icon(if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                                                        null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(23.dp))
+                                                }
                                             }
                                         }
                                         Spacer(Modifier.width(13.dp))
