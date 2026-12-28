@@ -255,18 +255,31 @@ class MainActivity : ComponentActivity() {
             when { currentFile != null -> loadFileFolder(currentFile!!); currentUri != null -> loadFolder(currentUri!!); else -> entries = emptyList() }
         }
 
-        // Debounced search: query providers off the UI thread, then let Rust filter/sort.
-        LaunchedEffect(query, treeUri, currentUri, currentFile, entries) {
-            delay(if (query.isBlank()) 0L else 140L)
-            searching = query.isNotBlank()
-            val term = query.trim()
-            val candidates = withContext(Dispatchers.IO) {
-                if (term.isBlank() || currentFile != null) {
-                    entries
-                } else {
+        LaunchedEffect(query) {
+            searching = true
+            delay(250L)
+            debouncedQuery = query
+        }
+
+        // Build a bounded filesystem index once for each searched folder.
+        LaunchedEffect(debouncedQuery, treeUri, currentUri, currentFile, entries) {
+            val term = debouncedQuery.trim()
+            val candidates = if (term.isBlank()) {
+                entries
+            } else if (currentFile != null) {
+                val folder = currentFile!!
+                val cacheKey = folder.absolutePath
+                fileSearchIndex[cacheKey] ?: scanFileTree(folder).also {
+                    fileSearchIndex = fileSearchIndex + (cacheKey to it)
+                }
+            } else {
+                withContext(Dispatchers.IO) {
                     val root = treeUri
                     val providerResults = if (root != null) runCatching {
-                        val searchUri = DocumentsContract.buildSearchDocumentsUri(root.authority ?: error("Missing storage authority"), DocumentsContract.getTreeDocumentId(root), term)
+                        val authority = root.authority ?: error("Missing storage authority")
+                        val searchUri = DocumentsContract.buildSearchDocumentsUri(
+                            authority, DocumentsContract.getTreeDocumentId(root), term
+                        )
                         val found = mutableListOf<FileEntry>()
                         val cursor = contentResolver.query(
                             searchUri,
@@ -298,8 +311,6 @@ class MainActivity : ComponentActivity() {
                         }
                         found
                     }.getOrNull() else null
-
-                    // null means the provider does not support search; empty means no matches.
                     providerResults ?: entries
                 }
             }
@@ -327,7 +338,7 @@ class MainActivity : ComponentActivity() {
                 }
                 .distinctBy { it.key }
                 .toList()
-            searching = false
+            searching = query != debouncedQuery
         }
 
         MaterialTheme(
