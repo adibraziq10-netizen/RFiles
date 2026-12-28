@@ -278,10 +278,13 @@ class MainActivity : ComponentActivity() {
             val sortedText = withContext(Dispatchers.Default) {
                 runCatching { RustCore.filterAndSort(packed, term) }
                     .getOrElse {
-                        candidates.filter { term.isBlank() || it.name.contains(term, ignoreCase = true) }
-                            .sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
-                            .map { entry -> "\${if (entry.isDirectory) "1" else "0"}\t\${entry.name}\t\${candidates.indexOf(entry)}\t\${entry.size}" }
-                            .joinToString("\n")
+                        candidates.mapIndexedNotNull { index, entry ->
+                            if (term.isBlank() || entry.name.contains(term, ignoreCase = true)) index to entry else null
+                        }.sortedWith(compareByDescending<Pair<Int, FileEntry>> { it.second.isDirectory }
+                            .thenBy { it.second.name.lowercase() })
+                            .joinToString("\n") { (index, entry) ->
+                                "${if (entry.isDirectory) "1" else "0"}\t${entry.name}\t$index\t${entry.size}"
+                            }
                     }
             }
             visibleEntries = sortedText.lineSequence()
@@ -442,7 +445,7 @@ class MainActivity : ComponentActivity() {
                             IconButton(onClick = {
                                 if (currentFile != null) {
                                     if (filePathStack.size > 1) { filePathStack = filePathStack.dropLast(1); currentFile = filePathStack.last() }
-                                    else if (!allFilesGranted) { currentFile = null; filePathStack = emptyList() }
+                                    else { currentFile = null; filePathStack = emptyList() }
                                 } else if (pathStack.size > 1) { pathStack = pathStack.dropLast(1); currentUri = pathStack.last() }
                                 else { currentUri = null; treeUri = null; pathStack = emptyList() }
                             }) { Icon(Icons.Default.ArrowBack, "Kembali") }
