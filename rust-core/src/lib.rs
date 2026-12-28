@@ -220,13 +220,25 @@ fn create_file(path: &str) -> String {
     operation_result(fs::OpenOptions::new().write(true).create_new(true).open(Path::new(path)).map(|_| ()))
 }
 fn read_text(path: &str) -> String {
-    match fs::read_to_string(Path::new(path)) {
+    let path = Path::new(path);
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return "ERROR:only regular files can be read".to_owned(),
+        Err(error) => return format!("ERROR:{}", error),
+    }
+    match fs::read_to_string(path) {
         Ok(value) => format!("OK\n{}", value),
         Err(error) => format!("ERROR:{}", error),
     }
 }
 fn write_text(path: &str, content: &str) -> String {
-    operation_result(fs::write(Path::new(path), content))
+    let path = Path::new(path);
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(_) => return "ERROR:only regular files can be written".to_owned(),
+        Err(error) => return format!("ERROR:{}", error),
+    }
+    operation_result(fs::write(path, content))
 }
 fn rename_path(source: &str, destination: &str) -> String {
     let destination = Path::new(destination);
@@ -414,6 +426,23 @@ mod tests {
         let result = copy_path(source.to_str().unwrap(), destination.to_str().unwrap());
         assert!(result.starts_with("ERROR:"));
         assert!(fs::symlink_metadata(&destination).unwrap().file_type().is_symlink());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn text_operations_reject_symbolic_links() {
+        use std::os::unix::fs::symlink;
+        let root = temp_dir();
+        let target = root.join("target.txt");
+        let link = root.join("link.txt");
+        fs::write(&target, b"original").unwrap();
+        symlink(&target, &link).unwrap();
+
+        assert!(read_text(link.to_str().unwrap()).starts_with("ERROR:"));
+        assert!(write_text(link.to_str().unwrap(), "changed").starts_with("ERROR:"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+
         fs::remove_dir_all(root).unwrap();
     }
 

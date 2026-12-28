@@ -20,4 +20,4 @@ A lightweight Android file manager with a Rust-powered filesystem core and a nat
 
 ## Build
 
-The GitHub Actions workflow builds Rust libraries for ARM64 and ARMv7, runs Rust tests and Clippy, runs Android Lint, and assembles a debug APK.
+The GitHub Actions workflow checks Rust formatting, runs Rust tests and Clippy, builds Rust libraries for ARM64 and ARMv7, runs JVM archive tests and Android Lint, and assembles debug and minified release APK variants. The release variant is built for validation; the downloadable CI artifact remains the debug APK.

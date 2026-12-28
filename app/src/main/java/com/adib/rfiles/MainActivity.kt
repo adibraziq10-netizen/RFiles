@@ -42,13 +42,8 @@ import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 class MainActivity : ComponentActivity() {
     private val thumbnailCache = object : LruCache<String, Bitmap>(6 * 1024) {
@@ -176,81 +171,6 @@ class MainActivity : ComponentActivity() {
             output.write(buffer, 0, count)
         }
         return output.toString(Charsets.UTF_8.name())
-    }
-
-    private fun createZipArchive(source: File, destination: File) {
-        require(source.exists()) { "Sumber tidak ditemukan." }
-        require(!Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) { "File ZIP tujuan sudah ada." }
-        require(!Files.isSymbolicLink(source.toPath())) { "Arsip tidak mengikuti symbolic link." }
-        val sourceRoot = source.canonicalFile
-        require(!source.isDirectory || !destination.canonicalFile.toPath().startsWith(sourceRoot.toPath())) {
-            "ZIP tidak boleh dibuat di dalam folder sumber."
-        }
-        try {
-            ZipOutputStream(destination.outputStream().buffered()).use { zip ->
-                var entryCount = 0
-                val sourceRoot = source.canonicalFile
-                val archiveRoot = if (sourceRoot.isDirectory) sourceRoot else sourceRoot.parentFile ?: sourceRoot
-                fun addFile(file: File) {
-                    require(++entryCount <= 10000) { "Terlalu banyak item untuk dikompres." }
-                    require(!Files.isSymbolicLink(file.toPath())) { "Arsip tidak mengikuti symbolic link." }
-                    val canonicalFile = file.canonicalFile
-                    val relative = canonicalFile.relativeTo(archiveRoot).invariantSeparatorsPath
-                    if (canonicalFile.isDirectory) {
-                        if (relative.isNotEmpty()) {
-                            zip.putNextEntry(ZipEntry("$relative/"))
-                            zip.closeEntry()
-                        }
-                        val children = canonicalFile.listFiles() ?: error("Tidak dapat membaca isi folder ${canonicalFile.name}.")
-                        children.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach(::addFile)
-                    } else {
-                        require(relative.isNotEmpty()) { "Nama file arsip tidak valid." }
-                        zip.putNextEntry(ZipEntry(relative))
-                        canonicalFile.inputStream().buffered().use { it.copyTo(zip) }
-                        zip.closeEntry()
-                    }
-                }
-                addFile(sourceRoot)
-            }
-        } catch (error: Exception) {
-            destination.delete()
-            throw error
-        }
-    }
-
-    private fun extractZipArchive(source: File, destination: File) {
-        require(source.isFile && source.extension.equals("zip", ignoreCase = true)) { "File ZIP tidak valid." }
-        require(destination.isDirectory) { "Folder tujuan tidak tersedia." }
-        val root = destination.canonicalFile.toPath()
-        var totalBytes = 0L
-        var entryCount = 0
-        ZipInputStream(source.inputStream().buffered()).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                require(++entryCount <= 10000) { "Arsip memiliki terlalu banyak item." }
-                val output = File(destination, entry.name).canonicalFile
-                require(output.toPath().startsWith(root)) { "Arsip berisi jalur file yang tidak aman." }
-                if (entry.isDirectory) {
-                    require(!output.exists() || output.isDirectory) { "Tujuan sudah ada: ${entry.name}" }
-                    require(output.mkdirs() || output.isDirectory) { "Tidak dapat membuat folder ${entry.name}" }
-                } else {
-                    require(!Files.exists(output.toPath(), LinkOption.NOFOLLOW_LINKS)) { "File tujuan sudah ada: ${entry.name}" }
-                    val parent = output.parentFile ?: error("Lokasi tujuan tidak valid.")
-                    require(parent.mkdirs() || parent.isDirectory) { "Tidak dapat membuat folder tujuan." }
-                    output.outputStream().buffered().use { stream ->
-                        val buffer = ByteArray(32 * 1024)
-                        while (true) {
-                            val count = zip.read(buffer)
-                            if (count < 0) break
-                            totalBytes += count
-                            require(totalBytes <= 512L * 1024 * 1024) { "Ukuran hasil ekstrak melewati batas aman 512 MB." }
-                            stream.write(buffer, 0, count)
-                        }
-                    }
-                }
-                zip.closeEntry()
-            }
-        }
     }
 
     private fun hasAllFilesAccess(): Boolean =
@@ -1107,7 +1027,17 @@ if (currentUri == null && currentFile == null) {
                                 contentPadding = PaddingValues(bottom = 28.dp),
                                 verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
-                                items(visibleEntries, key = { it.key }) { file ->
+                                items(
+                                    visibleEntries,
+                                    key = { it.key },
+                                    contentType = { entry ->
+                                        when {
+                                            entry.isDirectory -> "directory"
+                                            isImageFile(entry) -> "image"
+                                            else -> "file"
+                                        }
+                                    }
+                                ) { file ->
                                     Row(
                                         Modifier.fillMaxWidth().clickable {
                                             if (selectedKeys.isNotEmpty()) {
@@ -1217,7 +1147,7 @@ if (currentUri == null && currentFile == null) {
                                                                         require(!destination.exists()) { "Folder tujuan sudah ada." }
                                                                         require(destination.mkdir()) { "Tidak dapat membuat folder tujuan." }
                                                                         try {
-                                                                            extractZipArchive(archive, destination)
+                                                                            ArchiveManager.extractZipArchive(archive, destination)
                                                                             "OK"
                                                                         } catch (error: Exception) {
                                                                             destination.deleteRecursively()
@@ -1237,7 +1167,7 @@ if (currentUri == null && currentFile == null) {
                                                                 val destination = currentFile?.resolve(file.name + ".zip")
                                                                 if (source != null && destination != null) {
                                                                     runFileOperation({
-                                                                        createZipArchive(source, destination)
+                                                                        ArchiveManager.createZipArchive(source, destination)
                                                                         "OK"
                                                                     }, "Arsip ZIP berhasil dibuat.")
                                                                 }
