@@ -48,11 +48,18 @@ object FileSearchEngine {
             .toList()
     }
 
-    private fun relevance(entry: FileEntry, query: String): Int = when {
-        query.isBlank() -> 0
-        entry.foldedName == query -> 0
-        entry.foldedName.startsWith(query) -> 1
-        entry.foldedName.split(wordSeparator).any { it.startsWith(query) } -> 2
-        else -> 3
+    private fun relevance(entry: FileEntry, query: String): Int {
+        if (query.isBlank()) return 0
+
+        val name = entry.foldedName
+        val extensionIndex = name.lastIndexOf('.')
+        val baseName = if (extensionIndex > 0) name.substring(0, extensionIndex) else name
+
+        return when {
+            name == query || baseName == query -> 0
+            name.startsWith(query) -> 1
+            name.split(wordSeparator).any { it.startsWith(query) } -> 2
+            else -> 3
+        }
     }
 }
