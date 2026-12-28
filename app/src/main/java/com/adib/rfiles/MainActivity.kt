@@ -1,0 +1,240 @@
+package com.adib.rfiles
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.DocumentsContract
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class FileEntry(val name: String, val uri: Uri, val isDirectory: Boolean, val size: Long)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { RFilesApp() }
+    }
+
+    @Composable
+    private fun RFilesApp() {
+        var treeUri by remember { mutableStateOf<Uri?>(null) }
+        var currentUri by remember { mutableStateOf<Uri?>(null) }
+        var pathStack by remember { mutableStateOf(listOf<Uri>()) }
+        var entries by remember { mutableStateOf(listOf<FileEntry>()) }
+        var query by remember { mutableStateOf("") }
+        var loading by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                treeUri = uri
+                currentUri = uri
+                pathStack = listOf(uri)
+            }
+        }
+
+        fun loadFolder(folder: Uri) {
+            loading = true
+            error = null
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val docId = DocumentsContract.getDocumentId(folder)
+                        val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, docId)
+                        val found = mutableListOf<FileEntry>()
+                        contentResolver.query(
+                            children,
+                            arrayOf(
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                                DocumentsContract.Document.COLUMN_SIZE
+                            ),
+                            null, null, null
+                        )?.use { cursor ->
+                            val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                            val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                            val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                            val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+                            while (cursor.moveToNext()) {
+                                val id = cursor.getString(idCol)
+                                val name = cursor.getString(nameCol) ?: "Unnamed"
+                                val mime = cursor.getString(mimeCol)
+                                val size = if (cursor.isNull(sizeCol)) 0L else cursor.getLong(sizeCol)
+                                val uri = DocumentsContract.buildDocumentUriUsingTree(folder, id)
+                                found += FileEntry(name, uri, mime == DocumentsContract.Document.MIME_TYPE_DIR, size)
+                            }
+                        }
+                        found
+                    }
+                }
+                result.onSuccess { entries = it }
+                    .onFailure { error = it.localizedMessage ?: "Could not read this folder" }
+                loading = false
+            }
+        }
+
+        LaunchedEffect(currentUri) { currentUri?.let { loadFolder(it) } }
+
+        MaterialTheme(
+            colorScheme = darkColorScheme(
+                primary = androidx.compose.ui.graphics.Color(0xFF9AB8FF),
+                secondary = androidx.compose.ui.graphics.Color(0xFFB8C7E8),
+                background = androidx.compose.ui.graphics.Color(0xFF0B0E14),
+                surface = androidx.compose.ui.graphics.Color(0xFF121722)
+            )
+        ) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 18.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("RFiles", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            Text("Your files, without the clutter", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        IconButton(onClick = { picker.launch(null) }) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Choose folder")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Search files and folders") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                    Spacer(Modifier.height(16.dp))
+
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (currentUri == null) "Storage" else "Browse", style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("${entries.size} items", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(10.dp))
+
+                    if (currentUri == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.FolderCopy, null, tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(54.dp))
+                                Spacer(Modifier.height(12.dp))
+                                Text("Choose a folder to get started", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(6.dp))
+                                Text("RFiles uses Android's folder permission system.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.height(18.dp))
+                                Button(onClick = { picker.launch(null) }) { Text("Choose folder") }
+                            }
+                        }
+                    } else {
+                        if (pathStack.size > 1) {
+                            TextButton(onClick = {
+                                pathStack = pathStack.dropLast(1)
+                                currentUri = pathStack.last()
+                            }) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(6.dp)); Text("Back") }
+                        }
+                        when {
+                            loading -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                            error != null -> Text(error!!, color = MaterialTheme.colorScheme.error)
+                            else -> {
+                                val sorted = remember(entries, query) {
+                                    val packed = entries.joinToString("\n") {
+                                        "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\n", " ")}\t${it.uri}\t${it.size}"
+                                    }
+                                    runCatching { RustCore.filterAndSort(packed, query) }.getOrDefault("")
+                                        .lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
+                                            val p = line.split('\t', limit = 4)
+                                            if (p.size < 4) null else entries.firstOrNull { it.uri.toString() == p[2] }
+                                        }.toList()
+                                }
+                                if (sorted.isEmpty()) {
+                                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                        Text(if (query.isBlank()) "This folder is empty" else "No matching files")
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(bottom = 24.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        items(sorted, key = { it.uri.toString() }) { file ->
+                                            Row(
+                                                Modifier.fillMaxWidth().clickable {
+                                                    if (file.isDirectory) {
+                                                        pathStack = pathStack + file.uri
+                                                        currentUri = file.uri
+                                                    }
+                                                }.padding(vertical = 11.dp, horizontal = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                                                    null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(27.dp)
+                                                )
+                                                Spacer(Modifier.width(14.dp))
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(file.name, maxLines = 1, fontWeight = FontWeight.Medium)
+                                                    Text(if (file.isDirectory) "Folder" else formatSize(file.size),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                if (file.isDirectory) Icon(Icons.Default.ChevronRight, null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun formatSize(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+        bytes < 1024L * 1024 * 1024 -> "${bytes / (1024 * 1024)} MB"
+        else -> "${bytes / (1024L * 1024 * 1024)} GB"
+    }
+}
