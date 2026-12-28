@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
         var dialogMode by remember { mutableStateOf("") }
         var dialogName by remember { mutableStateOf("") }
         var editorText by remember { mutableStateOf("") }
-        var editorTarget by remember { mutableStateOf<File?>(null) }
+        var editorTarget by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardEntry by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardIsCut by remember { mutableStateOf(false) }
         var clipboardParentUri by remember { mutableStateOf<Uri?>(null) }
