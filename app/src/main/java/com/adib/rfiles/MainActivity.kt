@@ -36,10 +36,40 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) { val key: String get() = file?.absolutePath ?: uri.toString() }
 
 class MainActivity : ComponentActivity() {
+    private suspend fun scanFileTree(start: File, maxEntries: Int = 50000): List<FileEntry> =
+        withContext(Dispatchers.IO) {
+            val found = ArrayList<FileEntry>()
+            val pending = java.util.ArrayDeque<File>()
+            val visited = HashSet<String>()
+            pending.addLast(start)
+            while (pending.isNotEmpty() && found.size < maxEntries) {
+                currentCoroutineContext().ensureActive()
+                val folder = pending.removeLast()
+                val canonical = runCatching { folder.canonicalPath }.getOrDefault(folder.absolutePath)
+                if (!visited.add(canonical)) continue
+                val children = runCatching { folder.listFiles() }.getOrNull() ?: continue
+                for (child in children) {
+                    currentCoroutineContext().ensureActive()
+                    val directory = runCatching { child.isDirectory }.getOrDefault(false)
+                    found += FileEntry(
+                        name = child.name,
+                        file = child,
+                        isDirectory = directory,
+                        size = if (directory) 0L else runCatching { child.length() }.getOrDefault(0L)
+                    )
+                    if (directory && child.canRead() && found.size < maxEntries) pending.addLast(child)
+                    if (found.size >= maxEntries) break
+                }
+            }
+            found
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         createNotificationChannel()
@@ -93,6 +123,8 @@ class MainActivity : ComponentActivity() {
         var visibleEntries by remember { mutableStateOf(listOf<FileEntry>()) }
         var searching by remember { mutableStateOf(false) }
         var query by remember { mutableStateOf("") }
+        var debouncedQuery by remember { mutableStateOf("") }
+        var fileSearchIndex by remember { mutableStateOf<Map<String, List<FileEntry>>>(emptyMap()) }
         var loading by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess()) }
