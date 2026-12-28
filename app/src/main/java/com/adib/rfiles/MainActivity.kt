@@ -127,6 +127,7 @@ class MainActivity : ComponentActivity() {
         var clipboardEntry by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardIsCut by remember { mutableStateOf(false) }
         var clipboardParentUri by remember { mutableStateOf<Uri?>(null) }
+        var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
 
         val allFilesSettings = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -503,6 +504,24 @@ class MainActivity : ComponentActivity() {
             actionTarget = null
         }
 
+        fun deleteMultipleSelected() {
+            val targets = visibleEntries.filter { it.key in selectedKeys }
+            if (targets.isEmpty()) { dialogMode = ""; return }
+            selectedKeys = emptySet()
+            dialogMode = ""
+            runFileOperation({
+                for (target in targets) {
+                    val status = when {
+                        target.file != null -> RustCore.deletePath(target.file.absolutePath)
+                        target.uri != null && DocumentsContract.deleteDocument(contentResolver, target.uri) -> "OK"
+                        else -> "ERROR:Gagal menghapus ${target.name}"
+                    }
+                    if (status != "OK") return@runFileOperation status
+                }
+                "OK"
+            }, "${targets.size} item dihapus.")
+        }
+
         fun deleteSelected() {
             val target = actionTarget ?: return
             dialogMode = ""
@@ -751,7 +770,7 @@ class MainActivity : ComponentActivity() {
                                 else { currentUri = null; treeUri = null; pathStack = emptyList() }
                             }) { Icon(Icons.Default.ArrowBack, "Kembali") }
                             Column(Modifier.weight(1f)) {
-                                Text("Jelajahi file", style = MaterialTheme.typography.titleLarge,
+                                Text(if (selectedKeys.isEmpty()) "Jelajahi file" else "${selectedKeys.size} dipilih", style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold)
                                 Text(if (searching) "Sedang mencari…" else "${visibleEntries.size} item",
                                     style = MaterialTheme.typography.labelSmall,
@@ -783,6 +802,14 @@ class MainActivity : ComponentActivity() {
                                 else currentUri?.let { loadFolder(it) }
                             }) {
                                 Icon(Icons.Default.Refresh, "Muat ulang")
+                            }
+                            if (selectedKeys.isNotEmpty()) {
+                                IconButton(onClick = { dialogMode = "bulk_delete_confirm" }) {
+                                    Icon(Icons.Default.Delete, "Hapus pilihan", tint = MaterialTheme.colorScheme.error)
+                                }
+                                IconButton(onClick = { selectedKeys = emptySet() }) {
+                                    Icon(Icons.Default.Close, "Batalkan pilihan")
+                                }
                             }
                             IconButton(onClick = { picker.launch(null) }) {
                                 Icon(Icons.Default.FolderOpen, "Ganti folder")
@@ -817,7 +844,9 @@ class MainActivity : ComponentActivity() {
                                 items(visibleEntries, key = { it.key }) { file ->
                                     Row(
                                         Modifier.fillMaxWidth().clickable {
-                                            if (file.isDirectory) {
+                                            if (selectedKeys.isNotEmpty()) {
+                                                selectedKeys = if (file.key in selectedKeys) selectedKeys - file.key else selectedKeys + file.key
+                                            } else if (file.isDirectory) {
                                                 query = ""
                                                 debouncedQuery = ""
                                                 if (file.file != null) {
@@ -848,7 +877,7 @@ class MainActivity : ComponentActivity() {
                                             color = if (file.isDirectory) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
                                             else MaterialTheme.colorScheme.surfaceVariant) {
                                             Box(contentAlignment = Alignment.Center) {
-                                                Icon(if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
+                                                Icon(if (file.key in selectedKeys) Icons.Default.CheckCircle else if (file.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
                                                     null, tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
                                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.size(23.dp))
@@ -870,6 +899,11 @@ class MainActivity : ComponentActivity() {
                                                 expanded = actionTarget?.key == file.key,
                                                 onDismissRequest = { actionTarget = null }
                                             ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Pilih") },
+                                                    leadingIcon = { Icon(Icons.Default.CheckCircle, null) },
+                                                    onClick = { selectedKeys = selectedKeys + file.key; actionTarget = null }
+                                                )
                                                 DropdownMenuItem(
                                                     text = { Text("Salin") },
                                                     leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
@@ -933,7 +967,7 @@ class MainActivity : ComponentActivity() {
                                 "create_folder" -> "Buat folder"
                                 "create_file" -> "Buat file teks"
                                 "rename" -> "Ubah nama"
-                                "delete_confirm" -> "Hapus item?"
+                                "delete_confirm", "bulk_delete_confirm" -> "Hapus item?"
                                 "edit_text" -> "Editor teks"
                                 else -> "RFiles"
                             },
@@ -952,6 +986,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             "delete_confirm" -> Text("Item ini dan seluruh isi foldernya akan dihapus. Tindakan ini tidak dapat dibatalkan.")
+                            "bulk_delete_confirm" -> Text("Hapus ${selectedKeys.size} item terpilih beserta seluruh isi foldernya? Tindakan ini tidak dapat dibatalkan.")
                             "edit_text" -> OutlinedTextField(
                                 value = editorText,
                                 onValueChange = { editorText = it },
@@ -968,6 +1003,7 @@ class MainActivity : ComponentActivity() {
                                 "create_file" -> createItem(false)
                                 "rename" -> renameSelected()
                                 "delete_confirm" -> deleteSelected()
+                                "bulk_delete_confirm" -> deleteMultipleSelected()
                                 "edit_text" -> {
                                     val target = editorTarget
                                     if (target != null) {
@@ -985,7 +1021,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }) {
-                            Text(if (dialogMode == "delete_confirm") "Hapus" else if (dialogMode == "edit_text") "Simpan" else "Lanjut")
+                            Text(if (dialogMode == "delete_confirm" || dialogMode == "bulk_delete_confirm") "Hapus" else if (dialogMode == "edit_text") "Simpan" else "Lanjut")
                         }
                     },
                     dismissButton = {
