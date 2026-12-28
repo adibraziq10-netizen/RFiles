@@ -14,7 +14,7 @@ struct Row<'a> {
 }
 
 fn clean_field(value: &str) -> String {
-    value.replace(['\\t', '\\r', '\\n'], " ")
+    value.replace('\\t', " ").replace('\\r', " ").replace('\\n', " ")
 }
 
 fn file_row(path: &Path, metadata: &fs::Metadata) -> String {
