@@ -102,6 +102,9 @@ class MainActivity : ComponentActivity() {
         var searching by remember { mutableStateOf(false) }
         var query by remember { mutableStateOf("") }
         var debouncedQuery by remember { mutableStateOf("") }
+        var showHiddenFiles by remember { mutableStateOf(false) }
+        var sortMode by remember { mutableStateOf("name_asc") }
+        var viewOptionsExpanded by remember { mutableStateOf(false) }
         var fileSearchIndex by remember { mutableStateOf<Map<String, List<FileEntry>>>(emptyMap()) }
         var loading by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -281,7 +284,7 @@ class MainActivity : ComponentActivity() {
         }
 
         // Build a bounded filesystem index once for each searched folder.
-        LaunchedEffect(debouncedQuery, treeUri, currentUri, currentFile, entries) {
+        LaunchedEffect(debouncedQuery, treeUri, currentUri, currentFile, entries, showHiddenFiles, sortMode) {
             val term = debouncedQuery.trim()
 
             // Show matches from the open folder immediately while the deeper index is scanned.
@@ -345,13 +348,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val packed = candidates.mapIndexed { index, entry ->
+            val displayedCandidates = candidates.filter { showHiddenFiles || !it.name.startsWith(".") }
+            val packed = displayedCandidates.mapIndexed { index, entry ->
                 "${if (entry.isDirectory) "0" else "1"}\t${entry.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t$index\t${entry.size}"
             }.joinToString("\n")
             val sortedText = withContext(Dispatchers.Default) {
                 runCatching { RustCore.filterAndSort(packed, term) }
                     .getOrElse {
-                        candidates.mapIndexedNotNull { index, entry ->
+                        displayedCandidates.mapIndexedNotNull { index, entry ->
                             if (term.isBlank() || entry.name.contains(term, ignoreCase = true)) index to entry else null
                         }.sortedWith(compareByDescending<Pair<Int, FileEntry>> { it.second.isDirectory }
                             .thenBy { it.second.foldedName })
@@ -364,9 +368,19 @@ class MainActivity : ComponentActivity() {
                 .filter { it.isNotBlank() }
                 .mapNotNull { line ->
                     val candidateIndex = line.split('\t', limit = 4).getOrNull(2)?.toIntOrNull()
-                    candidateIndex?.let { candidates.getOrNull(it) }
+                    candidateIndex?.let { displayedCandidates.getOrNull(it) }
                 }
                 .distinctBy { it.key }
+                .sortedWith(
+                    compareByDescending<FileEntry> { it.isDirectory }.then(
+                        when (sortMode) {
+                            "name_desc" -> compareByDescending<FileEntry> { it.foldedName }
+                            "size_desc" -> compareByDescending<FileEntry> { it.size }
+                            "type" -> compareBy<FileEntry> { it.name.substringAfterLast('.', "").lowercase() }.thenBy { it.foldedName }
+                            else -> compareBy<FileEntry> { it.foldedName }
+                        }
+                    )
+                )
                 .toList()
             searching = query != debouncedQuery
         }
@@ -742,6 +756,26 @@ class MainActivity : ComponentActivity() {
                                 Text(if (searching) "Sedang mencari…" else "${visibleEntries.size} item",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Box {
+                                IconButton(onClick = { viewOptionsExpanded = true }) {
+                                    Icon(Icons.Default.Sort, "Urutkan dan tampilan")
+                                }
+                                DropdownMenu(
+                                    expanded = viewOptionsExpanded,
+                                    onDismissRequest = { viewOptionsExpanded = false }
+                                ) {
+                                    DropdownMenuItem(text = { Text("Nama: A ke Z") }, onClick = { sortMode = "name_asc"; viewOptionsExpanded = false })
+                                    DropdownMenuItem(text = { Text("Nama: Z ke A") }, onClick = { sortMode = "name_desc"; viewOptionsExpanded = false })
+                                    DropdownMenuItem(text = { Text("Ukuran terbesar") }, onClick = { sortMode = "size_desc"; viewOptionsExpanded = false })
+                                    DropdownMenuItem(text = { Text("Jenis file") }, onClick = { sortMode = "type"; viewOptionsExpanded = false })
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text(if (showHiddenFiles) "Sembunyikan file tersembunyi" else "Tampilkan file tersembunyi") },
+                                        leadingIcon = { Icon(if (showHiddenFiles) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) },
+                                        onClick = { showHiddenFiles = !showHiddenFiles; viewOptionsExpanded = false }
+                                    )
+                                }
                             }
                             IconButton(onClick = {
                                 fileSearchIndex = emptyMap()
