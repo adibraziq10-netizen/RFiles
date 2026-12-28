@@ -64,8 +64,8 @@ class MainActivity : ComponentActivity() {
     private fun RFilesApp() {
         var treeUri by remember { mutableStateOf<Uri?>(null) }
         var currentUri by remember { mutableStateOf<Uri?>(null) }
-        var currentFile by remember { mutableStateOf<File?>(null) }
-        var filePathStack by remember { mutableStateOf(listOf<File>()) }
+        var currentFile by remember { mutableStateOf<File?>(if (hasAllFilesAccess()) Environment.getExternalStorageDirectory() else null) }
+        var filePathStack by remember { mutableStateOf(if (hasAllFilesAccess()) listOf(Environment.getExternalStorageDirectory()) else emptyList()) }
         var pathStack by remember { mutableStateOf(listOf<Uri>()) }
         var entries by remember { mutableStateOf(listOf<FileEntry>()) }
         var visibleEntries by remember { mutableStateOf(listOf<FileEntry>()) }
@@ -254,7 +254,7 @@ class MainActivity : ComponentActivity() {
                     val uriText = line.split('\t', limit = 4).getOrNull(2)
                     byUri[uriText]
                 }
-                .distinctBy { it.uri }
+                .distinctBy { it.key }
                 .toList()
             searching = false
         }
@@ -301,7 +301,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(
                         value = query, onValueChange = { query = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Cari file atau folder") },
+                        placeholder = { Text("Cari di folder ini") },
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                         trailingIcon = {
                             if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
@@ -376,8 +376,8 @@ class MainActivity : ComponentActivity() {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     QuickAccessCard("Pilih folder", "Jelajahi lokasi", Icons.Default.FolderOpen,
                                         Modifier.weight(1f)) { picker.launch(null) }
-                                    QuickAccessCard("Izin aplikasi", "Atur akses", Icons.Default.Security,
-                                        Modifier.weight(1f)) { showPermissionDialog = true }
+                                    QuickAccessCard("Penyimpanan", "Jelajahi folder", Icons.Default.FolderOpen,
+                                        Modifier.weight(1f)) { if (allFilesGranted) { val root = Environment.getExternalStorageDirectory(); currentFile = root; filePathStack = listOf(root) } else picker.launch(null) }
                                 }
                             }
                             item {
@@ -392,7 +392,7 @@ class MainActivity : ComponentActivity() {
                                         Spacer(Modifier.width(12.dp))
                                         Column {
                                             Text("Tips", fontWeight = FontWeight.SemiBold)
-                                            Text("Cari file dari folder yang sedang kamu buka.",
+                                            Text("Pencarian memeriksa isi folder yang sedang dibuka.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
@@ -406,7 +406,7 @@ class MainActivity : ComponentActivity() {
                             IconButton(onClick = {
                                 if (currentFile != null) {
                                     if (filePathStack.size > 1) { filePathStack = filePathStack.dropLast(1); currentFile = filePathStack.last() }
-                                    else { currentFile = null; filePathStack = emptyList() }
+                                    else if (!allFilesGranted) { currentFile = null; filePathStack = emptyList() }
                                 } else if (pathStack.size > 1) { pathStack = pathStack.dropLast(1); currentUri = pathStack.last() }
                                 else { currentUri = null; treeUri = null; pathStack = emptyList() }
                             }) { Icon(Icons.Default.ArrowBack, "Kembali") }
