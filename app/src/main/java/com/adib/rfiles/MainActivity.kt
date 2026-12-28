@@ -34,43 +34,32 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = null, val isDirectory: Boolean, val size: Long) {
     val key: String get() = file?.absolutePath ?: uri.toString()
     val foldedName: String = name.lowercase()
 }
 
+/** Decode the stable tab-separated records emitted by the Rust filesystem engine. */
+private fun decodeRustEntries(raw: String): List<FileEntry> = raw.lineSequence()
+    .filter { it.isNotBlank() }
+    .mapNotNull { line ->
+        val fields = line.split('\\t', limit = 5)
+        if (fields.size < 5) return@mapNotNull null
+        val path = fields[4]
+        FileEntry(
+            name = fields[1],
+            file = File(path),
+            isDirectory = fields[0] == "0",
+            size = fields[2].toLongOrNull() ?: -1L
+        )
+    }
+    .toList()
+
 class MainActivity : ComponentActivity() {
     private suspend fun scanFileTree(start: File, maxEntries: Int = 50000): List<FileEntry> =
         withContext(Dispatchers.IO) {
-            val found = ArrayList<FileEntry>()
-            val pending = java.util.ArrayDeque<File>()
-            val visited = HashSet<String>()
-            pending.addLast(start)
-            while (pending.isNotEmpty() && found.size < maxEntries) {
-                currentCoroutineContext().ensureActive()
-                val folder = pending.removeLast()
-                // Avoid canonicalPath I/O for every directory; absolute paths are enough
-                // to prevent ordinary repeated traversal without slowing the scan.
-                val canonicalPath = runCatching { folder.canonicalPath }.getOrDefault(folder.absolutePath)
-                if (!visited.add(canonicalPath)) continue
-                val children = runCatching { folder.listFiles() }.getOrNull() ?: continue
-                for (child in children) {
-                    currentCoroutineContext().ensureActive()
-                    val directory = runCatching { child.isDirectory }.getOrDefault(false)
-                    found += FileEntry(
-                        name = child.name,
-                        file = child,
-                        isDirectory = directory,
-                        size = if (directory) 0L else -1L
-                    )
-                    if (directory && child.canRead() && found.size < maxEntries) pending.addLast(child)
-                    if (found.size >= maxEntries) break
-                }
-            }
-            found
+            decodeRustEntries(RustCore.scanTree(start.absolutePath, maxEntries))
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -198,10 +187,7 @@ class MainActivity : ComponentActivity() {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         if (!folder.exists() || !folder.isDirectory || !folder.canRead()) throw SecurityException("Folder tidak dapat diakses.")
-                        folder.listFiles()?.map { child ->
-                            FileEntry(child.name, file = child, isDirectory = child.isDirectory, size = if (child.isDirectory) 0L else -1L)
-                        }?.sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.foldedName })
-                            ?: throw SecurityException("Tidak dapat membaca folder ini.")
+                        decodeRustEntries(RustCore.listDirectory(folder.absolutePath))
                     }
                 }
                 if (currentFile == folder) {
