@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
         var editorTarget by remember { mutableStateOf<File?>(null) }
         var clipboardEntry by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardIsCut by remember { mutableStateOf(false) }
+        var clipboardParentUri by remember { mutableStateOf<Uri?>(null) }
 
         val allFilesSettings = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -431,7 +432,7 @@ class MainActivity : ComponentActivity() {
                     }
                     source.uri != null && destinationUri != null -> {
                         val result = if (clipboardIsCut) {
-                            DocumentsContract.moveDocument(contentResolver, source.uri, source.uri, destinationUri)
+                            DocumentsContract.moveDocument(contentResolver, source.uri, clipboardParentUri ?: error("Lokasi asal tidak diketahui"), destinationUri)
                         } else {
                             DocumentsContract.copyDocument(contentResolver, source.uri, destinationUri)
                         }
@@ -840,6 +841,7 @@ class MainActivity : ComponentActivity() {
                                                     leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
                                                     onClick = {
                                                         clipboardEntry = file
+                                                        clipboardParentUri = currentUri
                                                         clipboardIsCut = false
                                                         actionTarget = null
                                                     }
