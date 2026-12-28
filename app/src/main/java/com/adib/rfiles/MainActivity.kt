@@ -34,9 +34,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
-import java.io.BufferedInputStream
-import java.io.FileInputStream
 import java.nio.file.Files
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -112,6 +112,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val maxTextBytes = 2 * 1024 * 1024
+
+    private fun readLimitedText(input: InputStream): String {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= maxTextBytes) { "File teks terlalu besar. Batas editor 2 MB." }
+            output.write(buffer, 0, count)
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
+
     private fun createZipArchive(source: File, destination: File) {
         require(source.exists()) { "Sumber tidak ditemukan." }
         require(!destination.exists()) { "File ZIP tujuan sudah ada." }
@@ -130,7 +146,8 @@ class MainActivity : ComponentActivity() {
                         val directoryName = if (relative.endsWith("/")) relative else "$relative/"
                         zip.putNextEntry(ZipEntry(directoryName))
                         zip.closeEntry()
-                        file.listFiles()?.sortedBy { it.name.lowercase() }?.forEach(::addFile)
+                        val children = file.listFiles() ?: error("Tidak dapat membaca isi folder ${file.name}.")
+                        children.sortedBy { it.name.lowercase() }.forEach(::addFile)
                     } else {
                         zip.putNextEntry(ZipEntry(relative))
                         file.inputStream().buffered().use { it.copyTo(zip) }
@@ -378,6 +395,11 @@ class MainActivity : ComponentActivity() {
         }
 
         // Build a bounded filesystem index once for each searched folder.
+        LaunchedEffect(query, currentFile, currentUri) {
+            selectedKeys = emptySet()
+            actionTarget = null
+        }
+
         LaunchedEffect(debouncedQuery, treeUri, currentUri, currentFile, entries, showHiddenFiles, sortMode) {
             val term = debouncedQuery.trim()
 
@@ -528,6 +550,9 @@ class MainActivity : ComponentActivity() {
             val source = clipboardEntry ?: return
             val destinationFile = currentFile
             val destinationUri = currentUri
+            val isCut = clipboardIsCut
+            val sourceParentUri = clipboardParentUri
+            val sourceKey = source.key
             if (destinationFile == null && destinationUri == null) return
             runFileOperation({
                 when {
@@ -536,12 +561,12 @@ class MainActivity : ComponentActivity() {
                         if (destination.absolutePath == source.file.absolutePath ||
                             destination.absolutePath.startsWith(source.file.absolutePath + File.separator)) {
                             "ERROR:Tujuan tidak valid"
-                        } else if (clipboardIsCut) RustCore.movePath(source.file.absolutePath, destination.absolutePath)
+                        } else if (isCut) RustCore.movePath(source.file.absolutePath, destination.absolutePath)
                         else RustCore.copyPath(source.file.absolutePath, destination.absolutePath)
                     }
                     source.uri != null && destinationUri != null -> {
-                        val result = if (clipboardIsCut) {
-                            DocumentsContract.moveDocument(contentResolver, source.uri, clipboardParentUri ?: error("Lokasi asal tidak diketahui"), destinationUri)
+                        val result = if (isCut) {
+                            DocumentsContract.moveDocument(contentResolver, source.uri, sourceParentUri ?: error("Lokasi asal tidak diketahui"), destinationUri)
                         } else {
                             DocumentsContract.copyDocument(contentResolver, source.uri, destinationUri)
                         }
@@ -549,8 +574,8 @@ class MainActivity : ComponentActivity() {
                     }
                     else -> "ERROR:Salin antar jenis penyimpanan belum didukung"
                 }
-            }, if (clipboardIsCut) "Item dipindahkan." else "Item disalin.") {
-                if (clipboardIsCut) clipboardEntry = null
+            }, if (isCut) "Item dipindahkan." else "Item disalin.") {
+                if (isCut && clipboardEntry?.key == sourceKey && clipboardIsCut) clipboardEntry = null
             }
         }
 
@@ -559,12 +584,13 @@ class MainActivity : ComponentActivity() {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
                         if (entry.file != null) {
+                            require(entry.file.length() <= maxTextBytes) { "File teks terlalu besar. Batas editor 2 MB." }
                             val raw = RustCore.readText(entry.file.absolutePath)
                             if (!raw.startsWith("OK\n")) error(raw.removePrefix("ERROR:"))
                             raw.substring(3)
                         } else {
                             val uri = entry.uri ?: error("File tidak tersedia")
-                            contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            contentResolver.openInputStream(uri)?.use { readLimitedText(it) }
                                 ?: error("Tidak dapat membaca file")
                         }
                     }
@@ -1022,17 +1048,25 @@ class MainActivity : ComponentActivity() {
                                                 if (file.file != null) {
                                                     if (file.name.endsWith(".zip", ignoreCase = true) && !file.isDirectory) {
                                                         DropdownMenuItem(
-                                                            text = { Text("Ekstrak ZIP di sini") },
+                                                            text = { Text("Ekstrak ke folder baru") },
                                                             leadingIcon = { Icon(Icons.Default.Unarchive, null) },
                                                             onClick = {
                                                                 actionTarget = null
                                                                 val archive = file.file
-                                                                val destination = currentFile
+                                                                val parent = currentFile
+                                                                val destination = if (archive != null && parent != null) parent.resolve(archive.nameWithoutExtension) else null
                                                                 if (archive != null && destination != null) {
                                                                     runFileOperation({
-                                                                        extractZipArchive(archive, destination)
-                                                                        "OK"
-                                                                    }, "Arsip berhasil diekstrak.")
+                                                                        require(!destination.exists()) { "Folder tujuan sudah ada." }
+                                                                        require(destination.mkdir()) { "Tidak dapat membuat folder tujuan." }
+                                                                        try {
+                                                                            extractZipArchive(archive, destination)
+                                                                            "OK"
+                                                                        } catch (error: Exception) {
+                                                                            destination.deleteRecursively()
+                                                                            throw error
+                                                                        }
+                                                                    }, "Arsip diekstrak ke folder baru.")
                                                                 }
                                                             }
                                                         )
@@ -1143,6 +1177,10 @@ class MainActivity : ComponentActivity() {
                                     val target = editorTarget
                                     if (target != null) {
                                         val textToSave = editorText
+                                        if (textToSave.toByteArray(Charsets.UTF_8).size > maxTextBytes) {
+                                            android.widget.Toast.makeText(this@MainActivity, "Teks melebihi batas editor 2 MB.", android.widget.Toast.LENGTH_LONG).show()
+                                            return@AlertDialog
+                                        }
                                         dialogMode = ""
                                         runFileOperation({
                                             if (target.file != null) RustCore.writeText(target.file.absolutePath, textToSave)
