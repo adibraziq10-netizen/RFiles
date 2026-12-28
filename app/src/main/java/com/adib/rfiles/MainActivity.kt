@@ -106,9 +106,9 @@ class MainActivity : ComponentActivity() {
             delay(if (query.isBlank()) 0L else 140L)
             searching = query.isNotBlank()
             val term = query.trim()
-            val candidates = withContext(Dispatchers.IO) {
+            val (candidates, usedProviderSearch) = withContext(Dispatchers.IO) {
                 if (term.isBlank()) {
-                    entries
+                    entries to false
                 } else {
                     val root = treeUri
                     val providerResults = if (root != null) runCatching {
@@ -146,24 +146,26 @@ class MainActivity : ComponentActivity() {
                     }.getOrNull() else null
 
                     // null means the provider does not support search; empty means no matches.
-                    providerResults ?: entries
+                    if (providerResults != null) providerResults to true else entries to false
                 }
             }
 
             val packed = candidates.joinToString("\n") {
-                "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\n", " ")}\t${it.uri}\t${it.size}"
+                "${if (it.isDirectory) "1" else "0"}\t${it.name.replace("\t", " ").replace("\r", " ").replace("\n", " ")}\t${it.uri}\t${it.size}"
             }
             val sortedText = withContext(Dispatchers.Default) {
                 runCatching {
-                    RustCore.filterAndSort(packed, if (term.isBlank() || candidates !== entries) "" else term)
+                    RustCore.filterAndSort(packed, if (usedProviderSearch) "" else term)
                 }.getOrDefault("")
             }
+            val byUri = candidates.associateBy { it.uri.toString() }
             visibleEntries = sortedText.lineSequence()
                 .filter { it.isNotBlank() }
                 .mapNotNull { line ->
                     val uriText = line.split('\t', limit = 4).getOrNull(2)
-                    candidates.firstOrNull { it.uri.toString() == uriText }
+                    byUri[uriText]
                 }
+                .distinctBy { it.uri }
                 .toList()
             searching = false
         }
