@@ -72,7 +72,8 @@ mod tests {
     #[test]
     fn filters_case_insensitively_and_ranks_exact_match_first() {
         let input = "0\tDocuments\t0\t0\n1\tdocument.txt\t1\t12\n1\tmy_document.txt\t2\t12";
-        let lines: Vec<&str> = filter_and_sort(input, "DOCUMENT").lines().collect();
+        let output = filter_and_sort(input, "DOCUMENT");
+        let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "1\tdocument.txt\t1\t12");
     }
