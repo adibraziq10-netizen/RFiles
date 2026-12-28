@@ -215,7 +215,7 @@ class MainActivity : ComponentActivity() {
                         val docId = DocumentsContract.getDocumentId(folder)
                         val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, docId)
                         val found = mutableListOf<FileEntry>()
-                        contentResolver.query(
+                        val cursor = contentResolver.query(
                             children,
                             arrayOf(
                                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -224,7 +224,8 @@ class MainActivity : ComponentActivity() {
                                 DocumentsContract.Document.COLUMN_SIZE
                             ),
                             null, null, null
-                        )?.use { cursor ->
+                        ) ?: error("Penyedia penyimpanan tidak dapat membaca folder ini")
+                        cursor.use {
                             val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                             val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                             val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
@@ -270,7 +271,7 @@ class MainActivity : ComponentActivity() {
                 val folder = currentFile!!
                 val cacheKey = folder.absolutePath
                 fileSearchIndex[cacheKey] ?: scanFileTree(folder).also {
-                    fileSearchIndex = fileSearchIndex + (cacheKey to it)
+                    fileSearchIndex = mapOf(cacheKey to it)
                 }
             } else {
                 withContext(Dispatchers.IO) {
@@ -474,7 +475,7 @@ class MainActivity : ComponentActivity() {
                                         Spacer(Modifier.width(12.dp))
                                         Column {
                                             Text("Tips", fontWeight = FontWeight.SemiBold)
-                                            Text("Pencarian memeriksa isi folder yang sedang dibuka.",
+                                            Text("Pencarian menelusuri subfolder dan file di lokasi yang dibuka.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
@@ -534,8 +535,24 @@ class MainActivity : ComponentActivity() {
                                         Modifier.fillMaxWidth().clickable {
                                             if (file.isDirectory) {
                                                 query = ""
-                                                if (file.file != null) { currentFile = file.file; filePathStack = filePathStack + file.file }
-                                                else if (file.uri != null) { pathStack = pathStack + file.uri; currentUri = file.uri }
+                                                if (file.file != null) {
+                                                    val base = currentFile
+                                                    val additions = mutableListOf<File>()
+                                                    var node: File? = file.file
+                                                    while (node != null && node != base) {
+                                                        additions.add(node)
+                                                        node = node.parentFile
+                                                    }
+                                                    filePathStack = if (base != null && node == base) {
+                                                        filePathStack + additions.asReversed()
+                                                    } else {
+                                                        listOf(file.file)
+                                                    }
+                                                    currentFile = file.file
+                                                } else if (file.uri != null) {
+                                                    pathStack = pathStack + file.uri
+                                                    currentUri = file.uri
+                                                }
                                             } else {
                                                 openFileEntry(file)
                                             }
