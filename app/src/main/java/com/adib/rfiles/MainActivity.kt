@@ -503,8 +503,40 @@ class MainActivity : ComponentActivity() {
                         IconButton(onClick = { showPermissionDialog = true }) {
                             Icon(Icons.Default.Settings, "Pengaturan izin")
                         }
+                        IconButton(
+                            enabled = clipboardPath != null && currentFile != null,
+                            onClick = { pasteClipboard() }
+                        ) { Icon(Icons.Default.ContentPaste, "Tempel") }
+                        Box {
+                            IconButton(onClick = { createMenuExpanded = true }) {
+                                Icon(Icons.Default.Add, "Buat file atau folder")
+                            }
+                            DropdownMenu(
+                                expanded = createMenuExpanded,
+                                onDismissRequest = { createMenuExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Folder baru") },
+                                    leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
+                                    onClick = {
+                                        createMenuExpanded = false
+                                        dialogName = ""
+                                        dialogMode = "create_folder"
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("File teks baru") },
+                                    leadingIcon = { Icon(Icons.Default.NoteAdd, null) },
+                                    onClick = {
+                                        createMenuExpanded = false
+                                        dialogName = ""
+                                        dialogMode = "create_file"
+                                    }
+                                )
+                            }
+                        }
                         IconButton(onClick = { picker.launch(null) }) {
-                            Icon(Icons.Default.CreateNewFolder, "Pilih folder")
+                            Icon(Icons.Default.FolderOpen, "Pilih folder")
                         }
                     }
 
