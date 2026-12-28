@@ -62,16 +62,19 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          gradle lintDebug assembleDebug -PRFILES_VERSION_CODE=${{ github.run_number }}
           test -n "$ANDROID_KEYSTORE_PASSWORD"
           test -n "$ANDROID_KEY_ALIAS"
           test -n "$ANDROID_KEY_PASSWORD"
           keytool -list -keystore "$RFILES_KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
-          gradle lintDebug assembleDebug assembleRelease -PRFILES_VERSION_CODE=${{ github.run_number }}
+          gradle assembleRelease -PRFILES_VERSION_CODE=${{ github.run_number }}
       - name: Generate release checksum
         run: sha256sum app/build/outputs/apk/release/app-release.apk > app/build/outputs/apk/release/app-release.apk.sha256
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: RFiles-apks
+          if-no-files-found: warn
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
