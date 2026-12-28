@@ -51,8 +51,9 @@ class MainActivity : ComponentActivity() {
             while (pending.isNotEmpty() && found.size < maxEntries) {
                 currentCoroutineContext().ensureActive()
                 val folder = pending.removeLast()
-                val canonical = runCatching { folder.canonicalPath }.getOrDefault(folder.absolutePath)
-                if (!visited.add(canonical)) continue
+                // Avoid canonicalPath I/O for every directory; absolute paths are enough
+                // to prevent ordinary repeated traversal without slowing the scan.
+                if (!visited.add(folder.absolutePath)) continue
                 val children = runCatching { folder.listFiles() }.getOrNull() ?: continue
                 for (child in children) {
                     currentCoroutineContext().ensureActive()
@@ -265,10 +266,27 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // If broad storage access is already granted, never leave the user on the welcome screen.
+        LaunchedEffect(allFilesGranted) {
+            if (allFilesGranted && currentFile == null && currentUri == null) {
+                val root = Environment.getExternalStorageDirectory()
+                currentFile = root
+                filePathStack = listOf(root)
+            }
+        }
+
         LaunchedEffect(currentUri, currentFile) {
             folderLoadJob?.cancel()
-            loading = true
-            when { currentFile != null -> loadFileFolder(currentFile!!); currentUri != null -> loadFolder(currentUri!!); else -> entries = emptyList() }
+            if (currentFile != null || currentUri != null) loading = true
+            when {
+                currentFile != null -> loadFileFolder(currentFile!!)
+                currentUri != null -> loadFolder(currentUri!!)
+                else -> {
+                    entries = emptyList()
+                    visibleEntries = emptyList()
+                    loading = false
+                }
+            }
         }
 
         LaunchedEffect(query) {
@@ -415,7 +433,7 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(20.dp))
 
-                    if (currentUri == null && currentFile == null) {
+                    if (!allFilesGranted && currentUri == null && currentFile == null) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 28.dp),
