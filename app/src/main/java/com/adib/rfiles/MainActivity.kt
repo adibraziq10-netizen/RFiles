@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
                     val providerResults = if (root != null) runCatching {
                         val searchUri = DocumentsContract.buildSearchDocumentsUri(root, term)
                         val found = mutableListOf<FileEntry>()
-                        contentResolver.query(
+                        val cursor = contentResolver.query(
                             searchUri,
                             arrayOf(
                                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -123,7 +123,8 @@ class MainActivity : ComponentActivity() {
                                 DocumentsContract.Document.COLUMN_SIZE
                             ),
                             null, null, null
-                        )?.use { cursor ->
+                        ) ?: error("Search is not supported by this storage provider")
+                        cursor.use {
                             val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                             val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                             val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
