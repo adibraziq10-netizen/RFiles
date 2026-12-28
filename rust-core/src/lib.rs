@@ -54,18 +54,21 @@ fn list_directory(path: &str) -> String {
         let Ok(metadata) = fs::symlink_metadata(&path) else { continue };
         rows.push(file_record(&path, &metadata));
     }
-    rows.sort_unstable_by(|a, b| b.is_directory.cmp(&a.is_directory)
-        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    rows.sort_by_cached_key(|entry| (!entry.is_directory, entry.name.to_lowercase()));
     encode_listing(rows, false, None)
 }
 
 fn scan_tree(path: &str, max_entries: usize) -> String {
     let root = PathBuf::from(path);
-    if let Err(error) = fs::read_dir(&root) {
-        return encode_listing(Vec::new(), false, Some(error.to_string()));
-    }
+    let root_metadata = match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => metadata,
+        Ok(_) => {
+            return encode_listing(Vec::new(), false, Some("Search root is not a regular directory".to_owned()));
+        }
+        Err(error) => return encode_listing(Vec::new(), false, Some(error.to_string())),
+    };
+    drop(root_metadata);
     let mut pending = vec![root];
-    let mut visited = std::collections::HashSet::new();
     let mut rows = Vec::new();
     let mut truncated = false;
 
@@ -73,10 +76,6 @@ fn scan_tree(path: &str, max_entries: usize) -> String {
         if rows.len() >= max_entries {
             truncated = true;
             break;
-        }
-        let canonical = folder.canonicalize().unwrap_or_else(|_| folder.clone());
-        if !visited.insert(canonical) {
-            continue;
         }
         let Ok(iterator) = fs::read_dir(&folder) else { continue };
         for item in iterator {

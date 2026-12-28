@@ -43,6 +43,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.zip.ZipEntry
@@ -160,6 +161,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val searchWordSeparator = Regex("[^\\p{L}\\p{N}]+")
     private val maxTextBytes = 2 * 1024 * 1024
 
     private fun readLimitedText(input: InputStream): String {
@@ -178,7 +180,8 @@ class MainActivity : ComponentActivity() {
 
     private fun createZipArchive(source: File, destination: File) {
         require(source.exists()) { "Sumber tidak ditemukan." }
-        require(!destination.exists()) { "File ZIP tujuan sudah ada." }
+        require(!Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) { "File ZIP tujuan sudah ada." }
+        require(!Files.isSymbolicLink(source.toPath())) { "Arsip tidak mengikuti symbolic link." }
         val sourceRoot = source.canonicalFile
         require(!source.isDirectory || !destination.canonicalFile.toPath().startsWith(sourceRoot.toPath())) {
             "ZIP tidak boleh dibuat di dalam folder sumber."
@@ -231,7 +234,7 @@ class MainActivity : ComponentActivity() {
                     require(!output.exists() || output.isDirectory) { "Tujuan sudah ada: ${entry.name}" }
                     require(output.mkdirs() || output.isDirectory) { "Tidak dapat membuat folder ${entry.name}" }
                 } else {
-                    require(!output.exists()) { "File tujuan sudah ada: ${entry.name}" }
+                    require(!Files.exists(output.toPath(), LinkOption.NOFOLLOW_LINKS)) { "File tujuan sudah ada: ${entry.name}" }
                     val parent = output.parentFile ?: error("Lokasi tujuan tidak valid.")
                     require(parent.mkdirs() || parent.isDirectory) { "Tidak dapat membuat folder tujuan." }
                     output.outputStream().buffered().use { stream ->
@@ -511,7 +514,7 @@ class MainActivity : ComponentActivity() {
                 val folder = currentFile!!
                 val cacheKey = folder.absolutePath
                 val scan = fileSearchIndex[cacheKey] ?: scanFileTree(folder).also {
-                    fileSearchIndex = (fileSearchIndex + (cacheKey to it)).entries.toList().takeLast(4).associate { it.toPair() }
+                    fileSearchIndex = (fileSearchIndex + (cacheKey to it)).entries.toList().takeLast(2).associate { it.toPair() }
                 }
                 searchTruncated = scan.truncated
                 scan.entries
@@ -578,21 +581,28 @@ class MainActivity : ComponentActivity() {
                     foldedTerm.isBlank() -> 0
                     entry.foldedName == foldedTerm -> 0
                     entry.foldedName.startsWith(foldedTerm) -> 1
-                    entry.foldedName.split(Regex("[^\\p{L}\\p{N}]+"))
+                    entry.foldedName.split(searchWordSeparator)
                         .any { word -> word.startsWith(foldedTerm) } -> 2
                     else -> 3
                 }
             }
             visibleEntries = withContext(Dispatchers.Default) {
-                displayedCandidates.asSequence()
+                val filtered = displayedCandidates.asSequence()
                     .filter { foldedTerm.isBlank() || it.foldedName.contains(foldedTerm) }
-                    .sortedWith(
-                        relevanceComparator
-                            .thenByDescending { it.isDirectory }
-                            .then(selectedComparator)
-                    )
-                    .distinctBy { it.key }
-                    .toList()
+                if (foldedTerm.isBlank() && currentFile != null && sortMode == "name_asc") {
+                    // Rust already returns native filesystem listings in this exact order.
+                    // Preserve that order instead of sorting the same entries again in Kotlin.
+                    filtered.distinctBy { it.key }.toList()
+                } else {
+                    filtered
+                        .sortedWith(
+                            relevanceComparator
+                                .thenByDescending { it.isDirectory }
+                                .then(selectedComparator)
+                        )
+                        .distinctBy { it.key }
+                        .toList()
+                }
             }
             searching = query != debouncedQuery
         }
