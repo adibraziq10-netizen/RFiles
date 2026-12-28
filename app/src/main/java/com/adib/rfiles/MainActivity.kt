@@ -44,7 +44,7 @@ data class FileEntry(val name: String, val uri: Uri? = null, val file: File? = n
 private fun decodeRustEntries(raw: String): List<FileEntry> = raw.lineSequence()
     .filter { it.isNotBlank() }
     .mapNotNull { line ->
-        val fields = line.split('\\t', limit = 5)
+        val fields = line.split('\t', limit = 5)
         if (fields.size < 5) return@mapNotNull null
         val path = fields[4]
         FileEntry(
@@ -429,7 +429,7 @@ class MainActivity : ComponentActivity() {
         fun openTextEditor(file: File) {
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) { RustCore.readText(file.absolutePath) }
-                if (result.startsWith("OK\\n")) {
+                if (result.startsWith("OK\n")) {
                     editorTarget = file
                     editorText = result.substring(3)
                     dialogMode = "edit_text"
