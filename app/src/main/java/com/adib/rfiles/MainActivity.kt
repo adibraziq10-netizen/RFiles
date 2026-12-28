@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val root = treeUri
                     val providerResults = if (root != null) runCatching {
-                        val searchUri = DocumentsContract.buildSearchDocumentsUri(root, term)
+                        val searchUri = DocumentsContract.buildSearchDocumentsUri(root.authority ?: error("Missing storage authority"), DocumentsContract.getTreeDocumentId(root), term)
                         val found = mutableListOf<FileEntry>()
                         val cursor = contentResolver.query(
                             searchUri,
