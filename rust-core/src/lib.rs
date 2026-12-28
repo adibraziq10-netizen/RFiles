@@ -124,6 +124,35 @@ pub extern "system" fn Java_com_adib_rfiles_RustCore_scanTree(
 }
 
 
+fn validate_transfer_paths(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let source_metadata = fs::symlink_metadata(source)?;
+    if source_metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "symbolic links are not copied or moved",
+        ));
+    }
+    if destination.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
+    let source_absolute = source.canonicalize()?;
+    let destination_name = destination.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "destination name is missing")
+    })?;
+    let destination_parent = destination.parent().unwrap_or_else(|| Path::new(".")).canonicalize()?;
+    let destination_absolute = destination_parent.join(destination_name);
+    if source_metadata.is_dir() && destination_absolute.starts_with(&source_absolute) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cannot copy or move a folder into itself",
+        ));
+    }
+    Ok(())
+}
+
 fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
     if destination.exists() {
         return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination already exists"));
@@ -185,13 +214,17 @@ fn delete_path(path: &str) -> String {
     operation_result(result)
 }
 fn copy_path(source: &str, destination: &str) -> String {
-    operation_result(copy_recursive(Path::new(source), Path::new(destination)))
+    let source = Path::new(source);
+    let destination = Path::new(destination);
+    let result = validate_transfer_paths(source, destination)
+        .and_then(|()| copy_recursive(source, destination));
+    operation_result(result)
 }
 fn move_path(source: &str, destination: &str) -> String {
     let source_path = Path::new(source);
     let destination_path = Path::new(destination);
-    if destination_path.exists() {
-        return "ERROR:destination already exists".to_owned();
+    if let Err(error) = validate_transfer_paths(source_path, destination_path) {
+        return format!("ERROR:{}", error);
     }
     match fs::rename(source_path, destination_path) {
         Ok(()) => "OK".to_owned(),
