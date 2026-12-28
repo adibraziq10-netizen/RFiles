@@ -115,6 +115,14 @@ class MainActivity : ComponentActivity() {
         var updateApk by remember { mutableStateOf<File?>(null) }
         var checkingUpdate by remember { mutableStateOf(false) }
         var folderLoadJob by remember { mutableStateOf<Job?>(null) }
+        var actionTarget by remember { mutableStateOf<FileEntry?>(null) }
+        var createMenuExpanded by remember { mutableStateOf(false) }
+        var dialogMode by remember { mutableStateOf("") }
+        var dialogName by remember { mutableStateOf("") }
+        var editorText by remember { mutableStateOf("") }
+        var editorTarget by remember { mutableStateOf<File?>(null) }
+        var clipboardPath by remember { mutableStateOf<File?>(null) }
+        var clipboardIsCut by remember { mutableStateOf(false) }
 
         val allFilesSettings = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -360,6 +368,62 @@ class MainActivity : ComponentActivity() {
                 .distinctBy { it.key }
                 .toList()
             searching = query != debouncedQuery
+        }
+
+        fun refreshCurrentFolder() {
+            fileSearchIndex = emptyMap()
+            currentFile?.let { loadFileFolder(it) }
+            currentUri?.let { loadFolder(it) }
+        }
+
+        fun runFileOperation(operation: () -> String, successMessage: String) {
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching(operation) }
+                result.onSuccess { status ->
+                    if (status == "OK") {
+                        android.widget.Toast.makeText(this@MainActivity, successMessage, android.widget.Toast.LENGTH_SHORT).show()
+                        refreshCurrentFolder()
+                    } else {
+                        android.widget.Toast.makeText(this@MainActivity, status.removePrefix("ERROR:"), android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }.onFailure {
+                    android.widget.Toast.makeText(this@MainActivity, it.localizedMessage ?: "Operasi gagal.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        fun createItem(isDirectory: Boolean) {
+            val parent = currentFile ?: run {
+                android.widget.Toast.makeText(this@MainActivity, "Operasi ini untuk folder penyimpanan biasa. Dukungan SAF akan ditambahkan terpisah.", android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
+            val name = dialogName.trim()
+            if (name.isBlank() || name == "." || name == ".." || name.contains('/') || name.contains('\\\\')) {
+                android.widget.Toast.makeText(this@MainActivity, "Nama tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            val target = parent.resolve(name)
+            dialogMode = ""
+            runFileOperation(
+                { if (isDirectory) RustCore.createDirectory(target.absolutePath) else RustCore.createFile(target.absolutePath) },
+                if (isDirectory) "Folder dibuat." else "File dibuat."
+            )
+        }
+
+        fun pasteClipboard() {
+            val source = clipboardPath ?: return
+            val destinationFolder = currentFile ?: return
+            val destination = destinationFolder.resolve(source.name)
+            if (source.absolutePath == destination.absolutePath || destination.absolutePath.startsWith(source.absolutePath + File.separator)) {
+                android.widget.Toast.makeText(this@MainActivity, "Tujuan tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
+            runFileOperation(
+                { if (clipboardIsCut) RustCore.movePath(source.absolutePath, destination.absolutePath)
+                  else RustCore.copyPath(source.absolutePath, destination.absolutePath) },
+                if (clipboardIsCut) "File dipindahkan." else "File disalin."
+            )
+            if (clipboardIsCut) clipboardPath = null
         }
 
         MaterialTheme(
