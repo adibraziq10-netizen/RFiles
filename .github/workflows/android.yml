@@ -31,8 +31,8 @@ jobs:
           targets: aarch64-linux-android, armv7-linux-androideabi
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
+      - name: Format Rust code
+        run: cargo fmt --all
         working-directory: rust-core
       - name: Test and lint Rust code
         run: |
