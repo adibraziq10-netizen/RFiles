@@ -391,7 +391,7 @@ class MainActivity : ComponentActivity() {
                             Column(Modifier.weight(1f)) {
                                 Text("Jelajahi file", style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold)
-                                Text(if (searching) "Sedang mencari…" else "\${visibleEntries.size} item",
+                                Text(if (searching) "Sedang mencari…" else "${visibleEntries.size} item",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
