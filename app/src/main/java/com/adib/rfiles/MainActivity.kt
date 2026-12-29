@@ -834,8 +834,9 @@ if (currentUri == null && currentFile == null) {
                             }
                             if (allFilesGranted) {
                                 item {
-                                    val storageStats by produceState<Pair<Long, Long>?>(initialValue = null, allFilesGranted) {
-                                        value = withContext(Dispatchers.IO) {
+                                    var storageStats by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+                                    LaunchedEffect(allFilesGranted) {
+                                        storageStats = withContext(Dispatchers.IO) {
                                             val root = Environment.getExternalStorageDirectory()
                                             root.totalSpace to root.usableSpace
                                         }
