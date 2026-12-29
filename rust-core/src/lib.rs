@@ -18,6 +18,7 @@ struct FileRecord {
 struct Listing {
     entries: Vec<FileRecord>,
     truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
@@ -511,9 +512,11 @@ mod tests {
         fs::write(root.join("nested").join("inside.txt"), b"inside").unwrap();
         let listed = list_directory(root.to_str().unwrap());
         assert!(listed.contains("hello.txt"));
+        assert!(!listed.contains("\"error\""));
         let scanned = scan_tree(root.to_str().unwrap(), 100);
         assert!(scanned.contains("inside.txt"));
         assert!(scanned.contains("hello.txt"));
+        assert!(!scanned.contains("\"error\""));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

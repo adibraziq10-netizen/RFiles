@@ -35,7 +35,11 @@ object FileSystemRepository {
 
     private fun decodeListing(raw: String): DecodedListing {
         val response = JSONObject(raw)
-        val error = response.optString("error").takeIf { it.isNotBlank() }
+        val error = if (response.isNull("error")) {
+            null
+        } else {
+            response.optString("error").takeIf { it.isNotBlank() }
+        }
         if (error != null) throw IllegalStateException(error)
         val items = response.optJSONArray("entries")
         val entries = if (items == null) emptyList() else buildList(items.length()) {
