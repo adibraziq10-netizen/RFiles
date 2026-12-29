@@ -238,7 +238,22 @@ fn write_text(path: &str, content: &str) -> String {
         Ok(_) => return "ERROR:only regular files can be written".to_owned(),
         Err(error) => return format!("ERROR:{}", error),
     }
-    operation_result(fs::write(path, content))
+    operation_result(write_atomic(path, content.as_bytes()))
+}
+/// Writes a synced temp file beside the target, then renames it over the target.
+fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let stamp = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let temp = path.with_file_name(format!(".rfiles-{stamp}.tmp"));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let result = file
+        .write_all(content)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 fn rename_path(source: &str, destination: &str) -> String {
     let destination = Path::new(destination);
@@ -465,4 +480,20 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::*;
+    #[test]
+    fn replaces_content_and_leaves_no_temp_file() {
+        let folder = std::env::temp_dir().join(format!("rfiles-atomic-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.txt");
+        fs::write(&file, "lama").unwrap();
+        assert_eq!(write_text(file.to_str().unwrap(), "baru"), "OK");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "baru");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

@@ -213,6 +213,8 @@ class MainActivity : ComponentActivity() {
         var dialogMode by remember { mutableStateOf("") }
         var dialogName by remember { mutableStateOf("") }
         var editorText by remember { mutableStateOf("") }
+        var editorOriginal by remember { mutableStateOf("") }
+        var discardArmed by remember { mutableStateOf(false) }
         var editorTarget by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardEntry by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardIsCut by remember { mutableStateOf(false) }
@@ -512,6 +514,7 @@ class MainActivity : ComponentActivity() {
                         refreshCurrentFolder()
                     } else {
                         android.widget.Toast.makeText(this@MainActivity, status.removePrefix("ERROR:"), android.widget.Toast.LENGTH_LONG).show()
+                        refreshCurrentFolder()
                     }
                 }.onFailure {
                     android.widget.Toast.makeText(this@MainActivity, it.localizedMessage ?: "Operasi gagal.", android.widget.Toast.LENGTH_LONG).show()
@@ -552,7 +555,8 @@ class MainActivity : ComponentActivity() {
             runFileOperation({
                 when {
                     source.file != null && destinationFile != null -> {
-                        val destination = destinationFile.resolve(source.name)
+                        val destination = if (isCut) destinationFile.resolve(source.name)
+                            else FileOps.availableTarget(destinationFile, source.name, source.isDirectory)
                         if (destination.absolutePath == source.file.absolutePath ||
                             destination.absolutePath.startsWith(source.file.absolutePath + File.separator)) {
                             "ERROR:Tujuan tidak valid"
@@ -593,6 +597,8 @@ class MainActivity : ComponentActivity() {
                 result.onSuccess {
                     editorTarget = entry
                     editorText = it
+                    editorOriginal = editorText
+                    discardArmed = false
                     dialogMode = "edit_text"
                 }.onFailure {
                     android.widget.Toast.makeText(this@MainActivity, it.localizedMessage ?: "Tidak dapat membaca file.", android.widget.Toast.LENGTH_LONG).show()
@@ -628,24 +634,24 @@ class MainActivity : ComponentActivity() {
             runFileOperation({
                 for (target in targets) {
                     val status = when {
-                        target.file != null -> FileSystemRepository.deletePath(target.file.absolutePath)
+                        target.file != null -> FileOps.trash(target.file, Environment.getExternalStorageDirectory())
                         target.uri != null && DocumentsContract.deleteDocument(contentResolver, target.uri) -> "OK"
                         else -> "ERROR:Gagal menghapus ${target.name}"
                     }
                     if (status != "OK") return@runFileOperation status
                 }
                 "OK"
-            }, "${targets.size} item dihapus.")
+            }, "${targets.size} item selesai dihapus.")
         }
 
         fun deleteSelected() {
             val target = actionTarget ?: return
             dialogMode = ""
             runFileOperation({
-                if (target.file != null) FileSystemRepository.deletePath(target.file.absolutePath)
+                if (target.file != null) FileOps.trash(target.file, Environment.getExternalStorageDirectory())
                 else if (target.uri != null && DocumentsContract.deleteDocument(contentResolver, target.uri)) "OK"
                 else "ERROR:Provider gagal menghapus item"
-            }, "Item dihapus.")
+            }, "Selesai dihapus.")
             actionTarget = null
         }
 
@@ -1157,7 +1163,7 @@ if (currentUri == null && currentFile == null) {
                                                         dialogMode = "rename"
                                                     }
                                                 )
-                                                if (!file.isDirectory && file.name.endsWith(".txt", ignoreCase = true)) {
+                                                if (!file.isDirectory && FileOps.isText(file.name)) {
                                                     DropdownMenuItem(
                                                         text = { Text("Edit teks") },
                                                         leadingIcon = { Icon(Icons.Default.Edit, null) },
@@ -1185,7 +1191,9 @@ if (currentUri == null && currentFile == null) {
 
             if (dialogMode.isNotEmpty()) {
                 AlertDialog(
-                    onDismissRequest = { dialogMode = ""; actionTarget = null },
+                    onDismissRequest = {
+                        if (dialogMode != "edit_text" || editorText == editorOriginal) { dialogMode = ""; actionTarget = null }
+                    },
                     title = {
                         Text(
                             when (dialogMode) {
@@ -1210,8 +1218,8 @@ if (currentUri == null && currentFile == null) {
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            "delete_confirm" -> Text("Item ini dan seluruh isi foldernya akan dihapus. Tindakan ini tidak dapat dibatalkan.")
-                            "bulk_delete_confirm" -> Text("Hapus ${selectedKeys.size} item terpilih beserta seluruh isi foldernya? Tindakan ini tidak dapat dibatalkan.")
+                            "delete_confirm" -> Text("Item dipindahkan ke folder \"Sampah RFiles\". Item yang sudah ada di sana, atau di folder yang dipilih manual, dihapus permanen.")
+                            "bulk_delete_confirm" -> Text("Hapus ${selectedKeys.size} item? Item dipindahkan ke \"Sampah RFiles\". Item di sana atau di folder pilihan manual dihapus permanen.")
                             "edit_text" -> OutlinedTextField(
                                 value = editorText,
                                 onValueChange = { editorText = it },
@@ -1254,7 +1262,12 @@ if (currentUri == null && currentFile == null) {
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = { dialogMode = ""; actionTarget = null }) { Text("Batal") }
+                        TextButton(onClick = {
+                            if (dialogMode == "edit_text" && editorText != editorOriginal && !discardArmed) {
+                                discardArmed = true
+                                android.widget.Toast.makeText(this@MainActivity, "Tekan Batal sekali lagi untuk membuang perubahan.", android.widget.Toast.LENGTH_SHORT).show()
+                            } else { dialogMode = ""; actionTarget = null }
+                        }) { Text("Batal") }
                     },
                     shape = RoundedCornerShape(24.dp)
                 )

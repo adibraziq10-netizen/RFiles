@@ -19,6 +19,7 @@ android {
         targetSdk = 35
         versionCode = rfilesVersionCode
         versionName = "0.1.$rfilesVersionCode"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     buildFeatures { compose = true }
