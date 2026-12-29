@@ -27,7 +27,10 @@ fn encode_listing(entries: Vec<FileRecord>, truncated: bool, error: Option<Strin
 }
 
 fn file_record(path: &Path, metadata: &fs::Metadata) -> FileRecord {
-    let name = path.file_name().and_then(|value| value.to_str()).unwrap_or("").to_owned();
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let modified_ms = metadata.modified().ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
@@ -108,17 +111,28 @@ fn to_jstring(env: &mut JNIEnv, value: String) -> jstring {
 
 #[no_mangle]
 pub extern "system" fn Java_com_adib_rfiles_RustCore_listDirectory(
-    mut env: JNIEnv, _class: JClass, path: JString,
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
 ) -> jstring {
-    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+    let Some(path) = read_string(&mut env, &path) else {
+        let error = encode_listing(Vec::new(), false, Some("Invalid JNI path string".to_owned()));
+        return to_jstring(&mut env, error);
+    };
     to_jstring(&mut env, list_directory(&path))
 }
 
 #[no_mangle]
 pub extern "system" fn Java_com_adib_rfiles_RustCore_scanTree(
-    mut env: JNIEnv, _class: JClass, path: JString, limit: jni::sys::jint,
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    limit: jni::sys::jint,
 ) -> jstring {
-    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+    let Some(path) = read_string(&mut env, &path) else {
+        let error = encode_listing(Vec::new(), false, Some("Invalid JNI path string".to_owned()));
+        return to_jstring(&mut env, error);
+    };
     let limit = usize::try_from(limit.max(1)).unwrap_or(50_000).min(250_000);
     to_jstring(&mut env, scan_tree(&path, limit))
 }
@@ -177,7 +191,8 @@ fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
                 let entry = entry?;
                 copy_recursive(&entry.path(), &destination.join(entry.file_name()))?;
             }
-            fs::set_permissions(destination, metadata.permissions())?;
+            // Best-effort: Android external storage (FUSE/sdcardfs) often rejects chmod.
+            let _ = fs::set_permissions(destination, metadata.permissions());
             Ok(())
         })();
         if result.is_err() {
@@ -219,48 +234,118 @@ fn create_directory(path: &str) -> String {
 fn create_file(path: &str) -> String {
     operation_result(fs::OpenOptions::new().write(true).create_new(true).open(Path::new(path)).map(|_| ()))
 }
+const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn read_text(path: &str) -> String {
+    use std::io::Read;
     let path = Path::new(path);
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            if metadata.len() > MAX_TEXT_BYTES {
+                return "ERROR:File teks terlalu besar. Batas editor 2 MB.".to_owned();
+            }
+        }
         Ok(_) => return "ERROR:only regular files can be read".to_owned(),
         Err(error) => return format!("ERROR:{}", error),
     }
-    match fs::read_to_string(path) {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) => return format!("ERROR:{}", error),
+    };
+    let mut bytes = Vec::new();
+    if let Err(error) = file.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes) {
+        return format!("ERROR:{}", error);
+    }
+    if bytes.len() as u64 > MAX_TEXT_BYTES {
+        return "ERROR:File teks terlalu besar. Batas editor 2 MB.".to_owned();
+    }
+    match String::from_utf8(bytes) {
         Ok(value) => format!("OK\n{}", value),
         Err(error) => format!("ERROR:{}", error),
     }
 }
+
 fn write_text(path: &str, content: &str) -> String {
     let path = Path::new(path);
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+    let existing_permissions = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            Some(metadata.permissions())
+        }
         Ok(_) => return "ERROR:only regular files can be written".to_owned(),
         Err(error) => return format!("ERROR:{}", error),
-    }
-    operation_result(write_atomic(path, content.as_bytes()))
+    };
+    operation_result(write_atomic(
+        path,
+        content.as_bytes(),
+        existing_permissions,
+    ))
 }
+
 /// Writes a synced temp file beside the target, then renames it over the target.
-fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+fn write_atomic(
+    path: &Path,
+    content: &[u8],
+    existing_permissions: Option<fs::Permissions>,
+) -> std::io::Result<()> {
     use std::io::Write;
-    let stamp = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let temp = path.with_file_name(format!(".rfiles-{stamp}.tmp"));
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
-    let result = file
-        .write_all(content)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&temp, path));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let seq = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".rfiles-{pid}-{stamp}-{seq}.tmp"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = file.write_all(content).and_then(|()| {
+        if let Some(permissions) = existing_permissions {
+            // Best-effort: Android external storage may disallow chmod.
+            let _ = fs::set_permissions(&temp, permissions);
+        }
+        file.sync_all()
+    });
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
 }
+
+fn is_same_entry(source: &Path, destination: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(src_meta), Ok(dst_meta)) =
+            (fs::symlink_metadata(source), fs::symlink_metadata(destination))
+        {
+            return src_meta.dev() == dst_meta.dev() && src_meta.ino() == dst_meta.ino();
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (source, destination);
+        false
+    }
+}
+
 fn rename_path(source: &str, destination: &str) -> String {
+    let source = Path::new(source);
     let destination = Path::new(destination);
-    if path_entry_exists(destination) {
+    if !path_entry_exists(source) {
+        return "ERROR:source does not exist".to_owned();
+    }
+    if source == destination {
+        return "OK".to_owned();
+    }
+    if path_entry_exists(destination) && !is_same_entry(source, destination) {
         return "ERROR:destination already exists".to_owned();
     }
-    operation_result(fs::rename(Path::new(source), destination))
+    operation_result(fs::rename(source, destination))
 }
 fn delete_path(path: &str) -> String {
     let path = Path::new(path);
@@ -301,44 +386,107 @@ fn move_path(source: &str, destination: &str) -> String {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_createDirectory(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
-    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_createDirectory(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, create_directory(&path))
 }
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_createFile(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
-    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_createFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, create_file(&path))
 }
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_readText(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
-    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_readText(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, read_text(&path))
 }
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_writeText(mut env: JNIEnv, _class: JClass, path: JString, content: JString) -> jstring {
-    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
-    let Some(content) = read_string(&mut env, &content) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_writeText(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    content: JString,
+) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
+    let Some(content) = read_string(&mut env, &content) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, write_text(&path, &content))
 }
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_renamePath(mut env: JNIEnv, _class: JClass, source: JString, destination: JString) -> jstring {
-    let (Some(source), Some(destination)) = (read_string(&mut env, &source), read_string(&mut env, &destination)) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_renamePath(
+    mut env: JNIEnv,
+    _class: JClass,
+    source: JString,
+    destination: JString,
+) -> jstring {
+    let (Some(source), Some(destination)) = (
+        read_string(&mut env, &source),
+        read_string(&mut env, &destination),
+    ) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, rename_path(&source, &destination))
 }
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_deletePath(mut env: JNIEnv, _class: JClass, path: JString) -> jstring {
-    let Some(path) = read_string(&mut env, &path) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_deletePath(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let Some(path) = read_string(&mut env, &path) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, delete_path(&path))
 }
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_copyPath(mut env: JNIEnv, _class: JClass, source: JString, destination: JString) -> jstring {
-    let (Some(source), Some(destination)) = (read_string(&mut env, &source), read_string(&mut env, &destination)) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_copyPath(
+    mut env: JNIEnv,
+    _class: JClass,
+    source: JString,
+    destination: JString,
+) -> jstring {
+    let (Some(source), Some(destination)) = (
+        read_string(&mut env, &source),
+        read_string(&mut env, &destination),
+    ) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, copy_path(&source, &destination))
 }
 #[no_mangle]
-pub extern "system" fn Java_com_adib_rfiles_RustCore_movePath(mut env: JNIEnv, _class: JClass, source: JString, destination: JString) -> jstring {
-    let (Some(source), Some(destination)) = (read_string(&mut env, &source), read_string(&mut env, &destination)) else { return std::ptr::null_mut(); };
+pub extern "system" fn Java_com_adib_rfiles_RustCore_movePath(
+    mut env: JNIEnv,
+    _class: JClass,
+    source: JString,
+    destination: JString,
+) -> jstring {
+    let (Some(source), Some(destination)) = (
+        read_string(&mut env, &source),
+        read_string(&mut env, &destination),
+    ) else {
+        return to_jstring(&mut env, "ERROR:invalid JNI string".to_owned());
+    };
     to_jstring(&mut env, move_path(&source, &destination))
 }
 
@@ -494,6 +642,53 @@ mod atomic_write_tests {
         assert_eq!(write_text(file.to_str().unwrap(), "baru"), "OK");
         assert_eq!(fs::read_to_string(&file).unwrap(), "baru");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_text_preserves_existing_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("rfiles-perm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("script.sh");
+        fs::write(&file, "echo lama").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(write_text(file.to_str().unwrap(), "echo baru"), "OK");
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o750);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn read_text_rejects_files_larger_than_editor_limit() {
+        let folder = std::env::temp_dir().join(format!("rfiles-limit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("big.txt");
+        fs::write(&file, vec![b'a'; (MAX_TEXT_BYTES + 1) as usize]).unwrap();
+        assert!(read_text(file.to_str().unwrap()).starts_with("ERROR:"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn rename_path_handles_same_path_missing_source_and_existing_target() {
+        let folder = std::env::temp_dir().join(format!("rfiles-rename-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let a = folder.join("a.txt");
+        let b = folder.join("b.txt");
+        let missing = folder.join("missing.txt");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+
+        assert!(rename_path(missing.to_str().unwrap(), folder.join("x.txt").to_str().unwrap())
+            .starts_with("ERROR:"));
+        assert_eq!(rename_path(a.to_str().unwrap(), a.to_str().unwrap()), "OK");
+        assert!(rename_path(a.to_str().unwrap(), b.to_str().unwrap()).starts_with("ERROR:"));
+        assert_eq!(fs::read_to_string(&b).unwrap(), "b");
+
         fs::remove_dir_all(folder).unwrap();
     }
 }

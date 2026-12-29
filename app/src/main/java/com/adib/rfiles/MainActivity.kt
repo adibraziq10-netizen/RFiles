@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,10 +36,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -69,7 +73,7 @@ class MainActivity : ComponentActivity() {
                 else -> return
             }
             val mime = entry.file?.extension?.takeIf { it.isNotBlank() }?.let {
-                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase())
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase(Locale.ROOT))
             } ?: contentResolver.getType(contentUri) ?: "*/*"
             val intent = Intent(Intent.ACTION_VIEW).setDataAndType(contentUri, mime)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -89,7 +93,7 @@ class MainActivity : ComponentActivity() {
                 else -> return
             }
             val mime = entry.file?.extension?.takeIf { it.isNotBlank() }?.let {
-                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase())
+                android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase(Locale.ROOT))
             } ?: contentResolver.getType(uri) ?: "*/*"
             val intent = Intent(Intent.ACTION_SEND).setType(mime)
                 .putExtra(Intent.EXTRA_STREAM, uri)
@@ -101,7 +105,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun isImageFile(entry: FileEntry): Boolean =
-        !entry.isDirectory && entry.name.substringAfterLast('.', "").lowercase() in
+        !entry.isDirectory && entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT) in
             setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
 
     private fun decodeThumbnail(entry: FileEntry): Bitmap? {
@@ -215,11 +219,27 @@ class MainActivity : ComponentActivity() {
         var editorText by remember { mutableStateOf("") }
         var editorOriginal by remember { mutableStateOf("") }
         var discardArmed by remember { mutableStateOf(false) }
+        var savingText by remember { mutableStateOf(false) }
         var editorTarget by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardEntry by remember { mutableStateOf<FileEntry?>(null) }
         var clipboardIsCut by remember { mutableStateOf(false) }
         var clipboardParentUri by remember { mutableStateOf<Uri?>(null) }
         var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+        DisposableEffect(this@MainActivity) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val granted = hasAllFilesAccess()
+                    allFilesGranted = granted
+                    if (!granted && currentFile != null && currentUri == null) {
+                        currentFile = null
+                        filePathStack = emptyList()
+                    }
+                }
+            }
+            this@MainActivity.lifecycle.addObserver(observer)
+            onDispose { this@MainActivity.lifecycle.removeObserver(observer) }
+        }
 
         val allFilesSettings = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -318,8 +338,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        BackHandler(enabled = currentFile != null || currentUri != null || selectedKeys.isNotEmpty()) {
-            navigateBack()
+        BackHandler(enabled = currentFile != null || currentUri != null || selectedKeys.isNotEmpty() || query.isNotEmpty()) {
+            when {
+                selectedKeys.isNotEmpty() -> selectedKeys = emptySet()
+                query.isNotEmpty() -> {
+                    query = ""
+                    debouncedQuery = ""
+                    searching = false
+                }
+                else -> navigateBack()
+            }
         }
 
         fun loadFileFolder(folder: File) {
@@ -404,9 +432,14 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(query) {
-            searching = true
-            delay(250L)
-            debouncedQuery = query
+            if (query.isBlank()) {
+                debouncedQuery = ""
+                searching = false
+            } else {
+                searching = true
+                delay(250L)
+                debouncedQuery = query
+            }
         }
 
         // Build a bounded filesystem index once for each searched folder.
@@ -422,6 +455,7 @@ class MainActivity : ComponentActivity() {
             // This avoids an empty-looking search screen during the first, uncached search.
             if (term.isNotBlank() && currentFile != null) {
                 visibleEntries = entries.asSequence()
+                    .filter { showHiddenFiles || !it.name.startsWith(".") }
                     .filter { it.name.contains(term, ignoreCase = true) }
                     .sortedWith(compareByDescending<FileEntry> { it.isDirectory }.thenBy { it.foldedName })
                     .distinctBy { it.key }
@@ -504,9 +538,15 @@ class MainActivity : ComponentActivity() {
             currentUri?.let { loadFolder(it) }
         }
 
-        fun runFileOperation(operation: () -> String, successMessage: String, onSuccess: () -> Unit = {}) {
+        fun runFileOperation(
+            operation: () -> String,
+            successMessage: String,
+            onSuccess: () -> Unit = {},
+            onFinish: () -> Unit = {}
+        ) {
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) { runCatching(operation) }
+                onFinish()
                 result.onSuccess { status ->
                     if (status == "OK") {
                         android.widget.Toast.makeText(this@MainActivity, successMessage, android.widget.Toast.LENGTH_SHORT).show()
@@ -522,9 +562,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun isValidEntryName(name: String): Boolean =
+            name.isNotBlank() && name != "." && name != ".." &&
+                !name.contains('/') && !name.contains('\u0000') &&
+                !name.contains('\n') && !name.contains('\r')
+
         fun createItem(isDirectory: Boolean) {
             val name = dialogName.trim()
-            if (name.isBlank() || name == "." || name == ".." || name.contains('/')) {
+            if (!isValidEntryName(name)) {
                 android.widget.Toast.makeText(this@MainActivity, "Nama tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
@@ -599,6 +644,7 @@ class MainActivity : ComponentActivity() {
                     editorText = it
                     editorOriginal = editorText
                     discardArmed = false
+                    savingText = false
                     dialogMode = "edit_text"
                 }.onFailure {
                     android.widget.Toast.makeText(this@MainActivity, it.localizedMessage ?: "Tidak dapat membaca file.", android.widget.Toast.LENGTH_LONG).show()
@@ -609,7 +655,7 @@ class MainActivity : ComponentActivity() {
         fun renameSelected() {
             val target = actionTarget ?: return
             val name = dialogName.trim()
-            if (name.isBlank() || name == "." || name == ".." || name.contains('/')) {
+            if (!isValidEntryName(name)) {
                 android.widget.Toast.makeText(this@MainActivity, "Nama tidak valid.", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
@@ -788,9 +834,14 @@ if (currentUri == null && currentFile == null) {
                             }
                             if (allFilesGranted) {
                                 item {
-                                    val root = Environment.getExternalStorageDirectory()
-                                    val total = root.totalSpace
-                                    val free = root.usableSpace
+                                    val storageStats by produceState<Pair<Long, Long>?>(initialValue = null, allFilesGranted) {
+                                        value = withContext(Dispatchers.IO) {
+                                            val root = Environment.getExternalStorageDirectory()
+                                            root.totalSpace to root.usableSpace
+                                        }
+                                    }
+                                    val total = storageStats?.first ?: 0L
+                                    val free = storageStats?.second ?: 0L
                                     val used = (total - free).coerceAtLeast(0L)
                                     val progress = if (total > 0L) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
                                     Card(
@@ -803,15 +854,18 @@ if (currentUri == null && currentFile == null) {
                                                 Column(Modifier.weight(1f)) {
                                                     Text("Penyimpanan internal", fontWeight = FontWeight.SemiBold)
                                                     Spacer(Modifier.height(4.dp))
-                                                    Text("${formatSize(used)} digunakan dari ${formatSize(total)}",
+                                                    Text(
+                                                        if (storageStats == null) "Menghitung ruang penyimpanan…"
+                                                        else "${formatSize(used)} digunakan dari ${formatSize(total)}",
                                                         style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
                                                 }
                                                 Icon(Icons.Default.Storage, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                                             }
                                             Spacer(Modifier.height(14.dp))
                                             LinearProgressIndicator(
-                                                progress = progress,
+                                                progress = { progress },
                                                 modifier = Modifier.fillMaxWidth().height(7.dp),
                                                 color = MaterialTheme.colorScheme.primary,
                                                 trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -882,98 +936,129 @@ if (currentUri == null && currentFile == null) {
                             }
                         }
                         } else {
-                        val currentFolderTitle = currentFile?.name?.takeIf { it.isNotBlank() }
-                            ?: currentUri?.let { runCatching { DocumentsContract.getDocumentId(it).substringAfterLast(':') }.getOrNull() }
-                            ?: "Folder terpilih"
+                        val currentFolderTitle = when {
+                            currentFile != null -> {
+                                val root = Environment.getExternalStorageDirectory()
+                                if (currentFile == root) "Penyimpanan internal"
+                                else currentFile?.name?.takeIf { it.isNotBlank() } ?: "Folder terpilih"
+                            }
+                            currentUri != null -> runCatching {
+                                DocumentsContract.getDocumentId(currentUri).substringAfterLast(':')
+                            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Penyimpanan terpilih"
+                            else -> "Folder terpilih"
+                        }
                         Row(Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { navigateBack() }) {
-                                Icon(Icons.Default.ArrowBack, "Kembali")
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(if (selectedKeys.isEmpty()) currentFolderTitle else "${selectedKeys.size} dipilih", style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1)
-                                Text(
-                                    buildString {
-                                        append(if (searching) "Sedang mencari…" else "${visibleEntries.size} item")
-                                        if (searchTruncated) append(" • hasil dibatasi 50.000 item")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (searchTruncated) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (clipboardEntry != null) {
-                                IconButton(onClick = { pasteClipboard() }) {
-                                    Icon(Icons.Default.ContentPaste, "Tempel")
-                                }
-                            }
-                            Box {
-                                IconButton(onClick = { createMenuExpanded = true }) {
-                                    Icon(Icons.Default.Add, "Buat file atau folder")
-                                }
-                                DropdownMenu(
-                                    expanded = createMenuExpanded,
-                                    onDismissRequest = { createMenuExpanded = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Folder baru") },
-                                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
-                                        onClick = {
-                                            createMenuExpanded = false
-                                            dialogName = ""
-                                            dialogMode = "create_folder"
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("File teks baru") },
-                                        leadingIcon = { Icon(Icons.Default.NoteAdd, null) },
-                                        onClick = {
-                                            createMenuExpanded = false
-                                            dialogName = ""
-                                            dialogMode = "create_file"
-                                        }
-                                    )
-                                }
-                            }
-                            Box {
-                                IconButton(onClick = { viewOptionsExpanded = true }) {
-                                    Icon(Icons.Default.Sort, "Urutkan dan tampilan")
-                                }
-                                DropdownMenu(
-                                    expanded = viewOptionsExpanded,
-                                    onDismissRequest = { viewOptionsExpanded = false }
-                                ) {
-                                    DropdownMenuItem(text = { Text("Nama: A ke Z") }, onClick = { sortMode = "name_asc"; viewOptionsExpanded = false })
-                                    DropdownMenuItem(text = { Text("Nama: Z ke A") }, onClick = { sortMode = "name_desc"; viewOptionsExpanded = false })
-                                    DropdownMenuItem(text = { Text("Ukuran terbesar") }, onClick = { sortMode = "size_desc"; viewOptionsExpanded = false })
-                                    DropdownMenuItem(text = { Text("Terakhir diubah") }, onClick = { sortMode = "modified_desc"; viewOptionsExpanded = false })
-                                    DropdownMenuItem(text = { Text("Jenis file") }, onClick = { sortMode = "type"; viewOptionsExpanded = false })
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text(if (showHiddenFiles) "Sembunyikan file tersembunyi" else "Tampilkan file tersembunyi") },
-                                        leadingIcon = { Icon(if (showHiddenFiles) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) },
-                                        onClick = { showHiddenFiles = !showHiddenFiles; viewOptionsExpanded = false }
-                                    )
-                                }
-                            }
-                            IconButton(onClick = {
-                                fileSearchIndex = emptyMap()
-                                if (currentFile != null) loadFileFolder(currentFile!!)
-                                else currentUri?.let { loadFolder(it) }
-                            }) {
-                                Icon(Icons.Default.Refresh, "Muat ulang")
-                            }
                             if (selectedKeys.isNotEmpty()) {
-                                IconButton(onClick = { dialogMode = "bulk_delete_confirm" }) {
-                                    Icon(Icons.Default.Delete, "Hapus pilihan", tint = MaterialTheme.colorScheme.error)
-                                }
                                 IconButton(onClick = { selectedKeys = emptySet() }) {
                                     Icon(Icons.Default.Close, "Batalkan pilihan")
                                 }
-                            }
-                            IconButton(onClick = { picker.launch(null) }) {
-                                Icon(Icons.Default.FolderOpen, "Ganti folder")
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${selectedKeys.size} dipilih",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "Ketuk item untuk menambah atau menghapus pilihan",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(onClick = { dialogMode = "bulk_delete_confirm" }) {
+                                    Icon(Icons.Default.Delete, "Hapus pilihan", tint = MaterialTheme.colorScheme.error)
+                                }
+                            } else {
+                                IconButton(onClick = { navigateBack() }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali")
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        currentFolderTitle,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        buildString {
+                                            append(if (searching) "Sedang mencari…" else "${visibleEntries.size} item")
+                                            if (searchTruncated) append(" • hasil dibatasi 50.000 item")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (searchTruncated) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (clipboardEntry != null) {
+                                    IconButton(onClick = { pasteClipboard() }) {
+                                        Icon(Icons.Default.ContentPaste, "Tempel")
+                                    }
+                                }
+                                Box {
+                                    IconButton(onClick = { createMenuExpanded = true }) {
+                                        Icon(Icons.Default.Add, "Buat file atau folder")
+                                    }
+                                    DropdownMenu(
+                                        expanded = createMenuExpanded,
+                                        onDismissRequest = { createMenuExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Folder baru") },
+                                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, null) },
+                                            onClick = {
+                                                createMenuExpanded = false
+                                                dialogName = ""
+                                                dialogMode = "create_folder"
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("File teks baru") },
+                                            leadingIcon = { Icon(Icons.Default.NoteAdd, null) },
+                                            onClick = {
+                                                createMenuExpanded = false
+                                                dialogName = ""
+                                                dialogMode = "create_file"
+                                            }
+                                        )
+                                    }
+                                }
+                                Box {
+                                    IconButton(onClick = { viewOptionsExpanded = true }) {
+                                        Icon(Icons.Default.Sort, "Urutkan dan tampilan")
+                                    }
+                                    DropdownMenu(
+                                        expanded = viewOptionsExpanded,
+                                        onDismissRequest = { viewOptionsExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(text = { Text("Nama: A ke Z") }, onClick = { sortMode = "name_asc"; viewOptionsExpanded = false })
+                                        DropdownMenuItem(text = { Text("Nama: Z ke A") }, onClick = { sortMode = "name_desc"; viewOptionsExpanded = false })
+                                        DropdownMenuItem(text = { Text("Ukuran terbesar") }, onClick = { sortMode = "size_desc"; viewOptionsExpanded = false })
+                                        DropdownMenuItem(text = { Text("Terakhir diubah") }, onClick = { sortMode = "modified_desc"; viewOptionsExpanded = false })
+                                        DropdownMenuItem(text = { Text("Jenis file") }, onClick = { sortMode = "type"; viewOptionsExpanded = false })
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text(if (showHiddenFiles) "Sembunyikan file tersembunyi" else "Tampilkan file tersembunyi") },
+                                            leadingIcon = { Icon(if (showHiddenFiles) Icons.Default.VisibilityOff else Icons.Default.Visibility, null) },
+                                            onClick = { showHiddenFiles = !showHiddenFiles; viewOptionsExpanded = false }
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    fileSearchIndex = emptyMap()
+                                    if (currentFile != null) loadFileFolder(currentFile!!)
+                                    else currentUri?.let { loadFolder(it) }
+                                }) {
+                                    Icon(Icons.Default.Refresh, "Muat ulang")
+                                }
+                                IconButton(onClick = { picker.launch(null) }) {
+                                    Icon(Icons.Default.FolderOpen, "Ganti folder")
+                                }
                             }
                         }
                         when {
@@ -1063,7 +1148,12 @@ if (currentUri == null && currentFile == null) {
                                         }
                                         Spacer(Modifier.width(13.dp))
                                         Column(Modifier.weight(1f)) {
-                                            Text(file.name, maxLines = 1, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                file.name,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontWeight = FontWeight.Medium
+                                            )
                                             Spacer(Modifier.height(3.dp))
                                             Text(
                                                 buildString {
@@ -1079,8 +1169,8 @@ if (currentUri == null && currentFile == null) {
                                                 Icon(Icons.Default.MoreVert, "Aksi file", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             DropdownMenu(
-                                                expanded = actionTarget?.key == file.key,
-                                                onDismissRequest = { actionTarget = null }
+                                                expanded = actionTarget?.key == file.key && dialogMode.isEmpty(),
+                                                onDismissRequest = { if (dialogMode.isEmpty()) actionTarget = null }
                                             ) {
                                                 DropdownMenuItem(
                                                     text = { Text("Pilih") },
@@ -1115,11 +1205,10 @@ if (currentUri == null && currentFile == null) {
                                                             onClick = {
                                                                 actionTarget = null
                                                                 val archive = file.file
-                                                                val parent = currentFile
-                                                                val destination = if (archive != null && parent != null) parent.resolve(archive.nameWithoutExtension) else null
-                                                                if (archive != null && destination != null) {
+                                                                val parent = archive.parentFile ?: currentFile
+                                                                if (parent != null) {
                                                                     runFileOperation({
-                                                                        require(!destination.exists()) { "Folder tujuan sudah ada." }
+                                                                        val destination = FileOps.availableTarget(parent, archive.nameWithoutExtension.ifBlank { "extracted" }, isDirectory = true)
                                                                         require(destination.mkdir()) { "Tidak dapat membuat folder tujuan." }
                                                                         try {
                                                                             ArchiveManager.extractZipArchive(archive, destination)
@@ -1139,9 +1228,10 @@ if (currentUri == null && currentFile == null) {
                                                             onClick = {
                                                                 actionTarget = null
                                                                 val source = file.file
-                                                                val destination = currentFile?.resolve(file.name + ".zip")
-                                                                if (source != null && destination != null) {
+                                                                val parent = source.parentFile ?: currentFile
+                                                                if (parent != null) {
                                                                     runFileOperation({
+                                                                        val destination = FileOps.availableTarget(parent, file.name + ".zip", isDirectory = false)
                                                                         ArchiveManager.createZipArchive(source, destination)
                                                                         "OK"
                                                                     }, "Arsip ZIP berhasil dibuat.")
@@ -1192,7 +1282,19 @@ if (currentUri == null && currentFile == null) {
             if (dialogMode.isNotEmpty()) {
                 AlertDialog(
                     onDismissRequest = {
-                        if (dialogMode != "edit_text" || editorText == editorOriginal) { dialogMode = ""; actionTarget = null }
+                        if (savingText) return@AlertDialog
+                        if (dialogMode != "edit_text" || editorText == editorOriginal) {
+                            dialogMode = ""
+                            actionTarget = null
+                            discardArmed = false
+                            editorTarget = null
+                        } else {
+                            android.widget.Toast.makeText(
+                                this@MainActivity,
+                                "Perubahan belum disimpan. Tekan Simpan atau Batal.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     },
                     title = {
                         Text(
@@ -1222,52 +1324,85 @@ if (currentUri == null && currentFile == null) {
                             "bulk_delete_confirm" -> Text("Hapus ${selectedKeys.size} item? Item dipindahkan ke \"Sampah RFiles\". Item di sana atau di folder pilihan manual dihapus permanen.")
                             "edit_text" -> OutlinedTextField(
                                 value = editorText,
-                                onValueChange = { editorText = it },
+                                onValueChange = {
+                                    editorText = it
+                                    discardArmed = false
+                                },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 480.dp),
                                 label = { Text("Isi file") },
+                                enabled = !savingText,
                                 minLines = 8
                             )
                         }
                     },
                     confirmButton = {
-                        TextButton(onClick = {
-                            when (dialogMode) {
-                                "create_folder" -> createItem(true)
-                                "create_file" -> createItem(false)
-                                "rename" -> renameSelected()
-                                "delete_confirm" -> deleteSelected()
-                                "bulk_delete_confirm" -> deleteMultipleSelected()
-                                "edit_text" -> {
-                                    val target = editorTarget
-                                    if (target != null) {
-                                        val textToSave = editorText
-                                        if (textToSave.toByteArray(Charsets.UTF_8).size > maxTextBytes) {
-                                            android.widget.Toast.makeText(this@MainActivity, "Teks melebihi batas editor 2 MB.", android.widget.Toast.LENGTH_LONG).show()
+                        TextButton(
+                            enabled = dialogMode != "edit_text" || !savingText,
+                            onClick = {
+                                when (dialogMode) {
+                                    "create_folder" -> createItem(true)
+                                    "create_file" -> createItem(false)
+                                    "rename" -> renameSelected()
+                                    "delete_confirm" -> deleteSelected()
+                                    "bulk_delete_confirm" -> deleteMultipleSelected()
+                                    "edit_text" -> {
+                                        val target = editorTarget
+                                        if (target != null) {
+                                            val textToSave = editorText
+                                            if (textToSave.toByteArray(Charsets.UTF_8).size > maxTextBytes) {
+                                                android.widget.Toast.makeText(this@MainActivity, "Teks melebihi batas editor 2 MB.", android.widget.Toast.LENGTH_LONG).show()
+                                            } else {
+                                                savingText = true
+                                                runFileOperation(
+                                                    operation = {
+                                                        if (target.file != null) FileSystemRepository.writeText(target.file.absolutePath, textToSave)
+                                                        else if (target.uri != null) {
+                                                            contentResolver.openOutputStream(target.uri, "wt")?.use { it.write(textToSave.toByteArray(Charsets.UTF_8)) }
+                                                                ?: error("Tidak dapat menyimpan file")
+                                                            "OK"
+                                                        } else "ERROR:Target file tidak valid"
+                                                    },
+                                                    successMessage = "Teks disimpan.",
+                                                    onFinish = { savingText = false },
+                                                    onSuccess = {
+                                                        editorOriginal = textToSave
+                                                        discardArmed = false
+                                                        editorTarget = null
+                                                        dialogMode = ""
+                                                    }
+                                                )
+                                            }
                                         } else {
                                             dialogMode = ""
-                                            runFileOperation({
-                                                if (target.file != null) FileSystemRepository.writeText(target.file.absolutePath, textToSave)
-                                                else if (target.uri != null) {
-                                                    contentResolver.openOutputStream(target.uri, "wt")?.use { it.write(textToSave.toByteArray(Charsets.UTF_8)) }
-                                                        ?: error("Tidak dapat menyimpan file")
-                                                    "OK"
-                                                } else "ERROR:Target file tidak valid"
-                                            }, "Teks disimpan.")
                                         }
-                                    } else dialogMode = ""
+                                    }
                                 }
                             }
-                        }) {
-                            Text(if (dialogMode == "delete_confirm" || dialogMode == "bulk_delete_confirm") "Hapus" else if (dialogMode == "edit_text") "Simpan" else "Lanjut")
+                        ) {
+                            Text(
+                                when (dialogMode) {
+                                    "delete_confirm", "bulk_delete_confirm" -> "Hapus"
+                                    "edit_text" -> if (savingText) "Menyimpan…" else "Simpan"
+                                    else -> "Lanjut"
+                                }
+                            )
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = {
-                            if (dialogMode == "edit_text" && editorText != editorOriginal && !discardArmed) {
-                                discardArmed = true
-                                android.widget.Toast.makeText(this@MainActivity, "Tekan Batal sekali lagi untuk membuang perubahan.", android.widget.Toast.LENGTH_SHORT).show()
-                            } else { dialogMode = ""; actionTarget = null }
-                        }) { Text("Batal") }
+                        TextButton(
+                            enabled = !savingText,
+                            onClick = {
+                                if (dialogMode == "edit_text" && editorText != editorOriginal && !discardArmed) {
+                                    discardArmed = true
+                                    android.widget.Toast.makeText(this@MainActivity, "Tekan Batal sekali lagi untuk membuang perubahan.", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    dialogMode = ""
+                                    actionTarget = null
+                                    discardArmed = false
+                                    editorTarget = null
+                                }
+                            }
+                        ) { Text("Batal") }
                     },
                     shape = RoundedCornerShape(24.dp)
                 )

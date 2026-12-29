@@ -105,17 +105,22 @@ object ArchiveManager {
                         "Tidak dapat membuat folder tujuan."
                     }
 
-                    output.outputStream().buffered().use { stream ->
-                        val buffer = ByteArray(32 * 1024)
-                        while (true) {
-                            val count = zip.read(buffer)
-                            if (count < 0) break
-                            totalBytes += count
-                            require(totalBytes <= MAX_EXTRACTED_BYTES) {
-                                "Ukuran hasil ekstrak melewati batas aman 512 MB."
+                    try {
+                        output.outputStream().buffered().use { stream ->
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val count = zip.read(buffer)
+                                if (count < 0) break
+                                totalBytes += count
+                                require(totalBytes <= MAX_EXTRACTED_BYTES) {
+                                    "Ukuran hasil ekstrak melewati batas aman 512 MB."
+                                }
+                                stream.write(buffer, 0, count)
                             }
-                            stream.write(buffer, 0, count)
                         }
+                    } catch (error: Exception) {
+                        output.delete()
+                        throw error
                     }
                 }
                 zip.closeEntry()

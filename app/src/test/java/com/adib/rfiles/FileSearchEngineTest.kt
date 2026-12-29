@@ -81,6 +81,19 @@ class FileSearchEngineTest {
     }
 
     @Test
+    fun typeSortIgnoresLeadingDotsAndDirectoryNamesWithDots() {
+        val values = listOf(
+            entry("v1.2", directory = true),
+            entry(".gitignore"),
+            entry("alpha.aab")
+        )
+
+        val result = FileSearchEngine.filterAndSort(values, "", true, "type")
+
+        assertEquals(listOf("v1.2", ".gitignore", "alpha.aab"), result.map { it.name })
+    }
+
+    @Test
     fun nativeOrderFastPathPreservesInputOrderAndDeduplicatesKeys() {
         val first = entry("z-last.txt")
         val duplicate = first.copy(name = "duplicate-label.txt")

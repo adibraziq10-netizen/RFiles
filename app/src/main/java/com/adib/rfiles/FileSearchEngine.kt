@@ -32,9 +32,7 @@ object FileSearchEngine {
             "name_desc" -> compareByDescending<FileEntry> { it.foldedName }
             "size_desc" -> compareByDescending<FileEntry> { it.size }.thenBy { it.foldedName }
             "modified_desc" -> compareByDescending<FileEntry> { it.modifiedMs }.thenBy { it.foldedName }
-            "type" -> compareBy<FileEntry> {
-                it.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            }.thenBy { it.foldedName }
+            "type" -> compareBy<FileEntry> { fileExtension(it) }.thenBy { it.foldedName }
             else -> compareBy<FileEntry> { it.foldedName }
         }
 
@@ -60,6 +58,16 @@ object FileSearchEngine {
             name.startsWith(query) -> 1
             name.split(wordSeparator).any { it.startsWith(query) } -> 2
             else -> 3
+        }
+    }
+
+    private fun fileExtension(entry: FileEntry): String {
+        if (entry.isDirectory) return ""
+        val dot = entry.name.lastIndexOf('.')
+        return if (dot > 0 && dot < entry.name.lastIndex) {
+            entry.name.substring(dot + 1).lowercase(Locale.ROOT)
+        } else {
+            ""
         }
     }
 }
